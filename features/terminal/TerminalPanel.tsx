@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Columns2, Cpu, Eraser, Loader2, Plus, TerminalSquare, Trash2 } from 'lucide-react';
 import { useTerminalStore } from '@/stores/terminal.store';
 import { useFileSystemStore } from '@/stores/filesystem.store';
 import { useEditorStore } from '@/stores/editor.store';
-import { bootWebContainer, isWebContainerSupported } from '@/services/webcontainer/runtime';
+import { isWebContainerSupported } from '@/services/webcontainer/runtime';
+import { runtimeManager } from '@/services/runtime/WebContainerAdapter';
 import { TerminalInstance } from './TerminalInstance';
 
 export const TerminalPanel: React.FC = () => {
@@ -32,6 +33,32 @@ export const TerminalPanel: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const splitSession = splitSessionId ? sessions.find((s) => s.id === splitSessionId) ?? null : null;
 
+  useEffect(() => {
+    const unsubServerReady = runtimeManager.events.on('server-ready', ({ port, url }) => {
+      registerPort({
+        port,
+        label: 'WebContainer Dev Server',
+        protocol: url.startsWith('https') ? 'https' : 'http',
+        url,
+        status: 'listening',
+      });
+      appendOutput('Build', 'info', `Dev server ready on port ${port}: ${url}`);
+      if (!showLivePreview) {
+        toggleLivePreview();
+      }
+    });
+
+    const unsubError = runtimeManager.events.on('error', (err) => {
+      setRuntimeStatus('error', err);
+      appendOutput('Build', 'error', `WebContainer error: ${err}`);
+    });
+
+    return () => {
+      unsubServerReady();
+      unsubError();
+    };
+  }, [appendOutput, registerPort, setRuntimeStatus, showLivePreview, toggleLivePreview]);
+
   const handleBootWebContainer = async () => {
     if (runtimeStatus === 'booting' || runtimeStatus === 'ready') return;
     if (!isWebContainerSupported()) {
@@ -46,25 +73,7 @@ export const TerminalPanel: React.FC = () => {
     appendOutput('Build', 'info', 'Booting WebContainer runtime and mounting IndexedDB files...');
 
     try {
-      await bootWebContainer(nodes, {
-        onServerReady: (port, url) => {
-          registerPort({
-            port,
-            label: 'WebContainer Dev Server',
-            protocol: url.startsWith('https') ? 'https' : 'http',
-            url,
-            status: 'listening',
-          });
-          appendOutput('Build', 'info', `Dev server ready on port ${port}: ${url}`);
-          if (!showLivePreview) {
-            toggleLivePreview();
-          }
-        },
-        onError: (err) => {
-          setRuntimeStatus('error', err);
-          appendOutput('Build', 'error', `WebContainer error: ${err}`);
-        },
-      });
+      await runtimeManager.boot(nodes);
       setRuntimeStatus('ready', null);
       appendOutput('Build', 'info', 'WebContainer jsh runtime ready.');
     } catch (err) {
