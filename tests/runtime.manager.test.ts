@@ -107,4 +107,81 @@ describe('RuntimeManager & ProcessManager', () => {
     await manager.dispose();
     expect(manager.getStatus()).toBe('stopped');
   });
+
+  it('kills process on timeoutMs and marks timedOut true', async () => {
+    const killSpy = vi.fn();
+    let resolveExit!: (code: number) => void;
+    const adapter = createMockAdapter({
+      spawn: vi.fn(async () => ({
+        output: new ReadableStream<string>({
+          start(controller) {
+            controller.close();
+          },
+        }),
+        exit: new Promise<number>((res) => {
+          resolveExit = res;
+        }),
+        kill: () => {
+          killSpy();
+          resolveExit(143);
+        },
+      })),
+    });
+
+    const manager = new RuntimeManager(adapter);
+    await manager.boot([]);
+
+    const result = await manager.runCommand('sleep', ['10'], { timeoutMs: 25 });
+    expect(killSpy).toHaveBeenCalledTimes(1);
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(143);
+  });
+
+  it('kills process on manual cancellation and marks cancelled true', async () => {
+    const killSpy = vi.fn();
+    let resolveExit!: (code: number) => void;
+    const adapter = createMockAdapter({
+      spawn: vi.fn(async () => ({
+        output: new ReadableStream<string>({
+          start(controller) {
+            controller.close();
+          },
+        }),
+        exit: new Promise<number>((res) => {
+          resolveExit = res;
+        }),
+        kill: () => {
+          killSpy();
+          resolveExit(130);
+        },
+      })),
+    });
+
+    const manager = new RuntimeManager(adapter);
+    await manager.boot([]);
+
+    const runPromise = manager.runCommand('npm', ['run', 'dev'], { name: 'dev' });
+    // Wait a tick for process registration
+    await new Promise((r) => setTimeout(r, 10));
+    const active = manager.processes.list();
+    expect(active.length).toBe(1);
+
+    await manager.processes.kill(active[0].id);
+    const result = await runPromise;
+
+    expect(killSpy).toHaveBeenCalledTimes(1);
+    expect(result.cancelled).toBe(true);
+    expect(manager.processes.list().length).toBe(0);
+  });
+
+  it('forwards syncFile and removeFile to adapter', async () => {
+    const adapter = createMockAdapter();
+    const manager = new RuntimeManager(adapter);
+
+    await manager.syncFile('src/index.ts', 'console.log(1);');
+    await manager.removeFile('src/index.ts');
+
+    expect(adapter.writeFile).toHaveBeenCalledWith('src/index.ts', 'console.log(1);');
+    expect(adapter.removeFile).toHaveBeenCalledWith('src/index.ts');
+  });
 });
