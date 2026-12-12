@@ -1,17 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GitManager, isSafeRepoPath } from '@/services/git/GitManager';
 import { NodeGitAdapter } from '@/services/git/NodeGitAdapter';
+import {
+  WorkspaceAuthError,
+  authenticateRequest,
+  resolveAuthorizedWorkspacePath,
+} from '@/services/git/workspace-resolver';
 
 const MAX_DIFF_CHARS = 50_000;
 const MAX_LOG_LIMIT = 50;
 
-function getServerGitManager(): GitManager {
-  return new GitManager(new NodeGitAdapter(process.cwd()));
+function getAuthorizedGitManager(req: NextRequest, workspaceId: string | null): GitManager {
+  const { userId } = authenticateRequest(req.headers.get('authorization'));
+  const workspacePath = resolveAuthorizedWorkspacePath(userId, workspaceId);
+  return new GitManager(new NodeGitAdapter(workspacePath));
 }
 
-export async function GET() {
+function handleGitError(error: unknown, fallbackMessage: string) {
+  if (error instanceof WorkspaceAuthError) {
+    return NextResponse.json({ error: error.message }, { status: error.statusCode });
+  }
+  const message = error instanceof Error ? error.message : fallbackMessage;
+  return NextResponse.json({ error: message }, { status: 500 });
+}
+
+export async function GET(req: NextRequest) {
   try {
-    const git = getServerGitManager();
+    const workspaceId = req.nextUrl.searchParams.get('workspaceId');
+    const git = getAuthorizedGitManager(req, workspaceId);
     const isRepo = await git.isRepository();
     if (!isRepo) {
       return NextResponse.json({
@@ -41,14 +57,14 @@ export async function GET() {
       remotes,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Git status failed';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return handleGitError(error, 'Git status failed');
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
+      workspaceId?: string;
       action?: string;
       path?: string;
       message?: string;
@@ -56,7 +72,7 @@ export async function POST(req: NextRequest) {
       staged?: boolean;
     };
 
-    const git = getServerGitManager();
+    const git = getAuthorizedGitManager(req, body.workspaceId ?? null);
 
     switch (body.action) {
       case 'stage': {
@@ -108,7 +124,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Unsupported Git action' }, { status: 400 });
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Git operation failed';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return handleGitError(error, 'Git operation failed');
   }
 }
