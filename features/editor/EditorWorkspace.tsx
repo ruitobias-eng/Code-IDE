@@ -281,12 +281,14 @@ export const EditorWorkspace: React.FC = () => {
                     });
                     const data = (await res.json()) as ExecuteResponse;
                     appendOutput(
-                      'Output',
+                      'Tasks',
+                      data.exitCode === 0 ? 'info' : 'error',
                       `[Remote Run: ${data.language || lang}] (${data.executionTimeMs ?? 0}ms, exit ${data.exitCode})\n${data.stdout || ''}${data.stderr ? `\n[stderr]\n${data.stderr}` : ''}\n`
                     );
                   } catch (err) {
                     appendOutput(
-                      'Output',
+                      'Tasks',
+                      'error',
                       `[Remote Run Error] ${err instanceof Error ? err.message : 'Failed'}\n`
                     );
                   } finally {
