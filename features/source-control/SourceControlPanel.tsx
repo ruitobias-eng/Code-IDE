@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, GitBranch, Minus, Plus } from 'lucide-react';
+import { Check, GitBranch, Minus, Plus, RefreshCw } from 'lucide-react';
 import { useFileSystemStore } from '@/stores/filesystem.store';
 import { useEditorStore } from '@/stores/editor.store';
 import { useTerminalStore } from '@/stores/terminal.store';
+import { useGitStore } from '@/stores/git.store';
 
 export const SourceControlPanel: React.FC = () => {
   const {
@@ -18,6 +19,14 @@ export const SourceControlPanel: React.FC = () => {
   } = useFileSystemStore();
   const { openFile } = useEditorStore();
   const { appendOutput } = useTerminalStore();
+  const {
+    isLoading: gitLoading,
+    error: gitError,
+    branch: remoteBranch,
+    files: remoteFiles,
+    selectedDiff,
+    clearError: clearGitError,
+  } = useGitStore();
 
   const [commitMessage, setCommitMessage] = useState('');
   const [branchInput, setBranchInput] = useState('');
