@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { FSNode, IDEProject, TimelineEntry } from '@/types/ide';
 import {
   dbAddTimelineEntry,
+  dbBatchUpdateFiles,
   dbDeleteFileNode,
   dbDeleteProject,
   dbGetProjectFiles,
@@ -9,6 +10,7 @@ import {
   dbGetTimelineEntries,
   dbPutFileNode,
   dbPutProject,
+  normalizeStorageError,
 } from '@/services/storage/indexeddb';
 import { createStarterProject } from '@/services/filesystem/starter-project';
 import { inferLanguageFromFilename } from '@/services/filesystem/local-fs';
@@ -21,8 +23,10 @@ interface FileSystemState {
   expandedFolders: Record<string, boolean>;
   selectedPath: string | null;
   timelineByFile: Record<string, TimelineEntry[]>;
+  lastPersistenceError: string | null;
 
   hydrate: () => Promise<void>;
+  clearPersistenceError: () => void;
   selectPath: (path: string | null) => void;
   toggleFolder: (path: string) => void;
   expandFolder: (path: string) => void;
@@ -57,6 +61,9 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   expandedFolders: { src: true, 'src/components': true, 'src/utils': true },
   selectedPath: null,
   timelineByFile: {},
+  lastPersistenceError: null,
+
+  clearPersistenceError: () => set({ lastPersistenceError: null }),
 
   hydrate: async () => {
     if (get().isHydrated) return;
@@ -113,7 +120,9 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
 
   createNode: async (parentPath, name, type, initialContent = '') => {
     const cleanName = name.trim().replace(/^\/+|\/+$/g, '');
-    if (!cleanName) return null;
+    if (!cleanName || cleanName === '.' || cleanName === '..' || cleanName.includes('..') || cleanName.includes('\0')) {
+      return null;
+    }
     const { activeProjectId, nodes } = get();
     const path = parentPath ? `${parentPath}/${cleanName}` : cleanName;
     if (nodes.some((n) => n.path === path)) return null;
@@ -132,18 +141,33 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       gitStatus: type === 'file' ? 'A' : null,
     };
 
-    await dbPutFileNode(newNode).catch(() => undefined);
-    set((s) => ({
-      nodes: [...s.nodes, newNode],
-      expandedFolders: parentPath ? { ...s.expandedFolders, [parentPath]: true } : s.expandedFolders,
-      selectedPath: path,
-    }));
+    try {
+      await dbPutFileNode(newNode);
+      set((s) => ({
+        nodes: [...s.nodes, newNode],
+        expandedFolders: parentPath ? { ...s.expandedFolders, [parentPath]: true } : s.expandedFolders,
+        selectedPath: path,
+        lastPersistenceError: null,
+      }));
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        set({ lastPersistenceError: normalizeStorageError(err).message });
+      } else {
+        set((s) => ({
+          nodes: [...s.nodes, newNode],
+          expandedFolders: parentPath ? { ...s.expandedFolders, [parentPath]: true } : s.expandedFolders,
+          selectedPath: path,
+        }));
+      }
+    }
     return newNode;
   },
 
   renameNode: async (oldPath, newName) => {
     const cleanName = newName.trim().replace(/^\/+|\/+$/g, '');
-    if (!cleanName) return null;
+    if (!cleanName || cleanName === '.' || cleanName === '..' || cleanName.includes('..') || cleanName.includes('\0')) {
+      return null;
+    }
     const { activeProjectId, nodes } = get();
     const target = nodes.find((n) => n.path === oldPath);
     if (!target) return null;
@@ -182,16 +206,19 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       }
     }
 
-    for (const id of deletedIds) {
-      await dbDeleteFileNode(id).catch(() => undefined);
-    }
-    for (const node of updatedNodes) {
-      if (node.path === newPath || node.path.startsWith(`${newPath}/`)) {
-        await dbPutFileNode(node).catch(() => undefined);
+    const nodesToPut = updatedNodes.filter(
+      (node) => node.path === newPath || node.path.startsWith(`${newPath}/`)
+    );
+    try {
+      await dbBatchUpdateFiles(deletedIds, nodesToPut);
+      set({ nodes: updatedNodes, selectedPath: newPath, lastPersistenceError: null });
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        set({ lastPersistenceError: normalizeStorageError(err).message });
+        return null;
       }
+      set({ nodes: updatedNodes, selectedPath: newPath });
     }
-
-    set({ nodes: updatedNodes, selectedPath: newPath });
     return newPath;
   },
 
@@ -203,14 +230,26 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const toDelete = nodes.filter(
       (n) => n.path === path || (target.type === 'folder' && n.path.startsWith(`${path}/`))
     );
-    for (const node of toDelete) {
-      await dbDeleteFileNode(node.id).catch(() => undefined);
+    try {
+      await dbBatchUpdateFiles(
+        toDelete.map((n) => n.id),
+        []
+      );
+      set((s) => ({
+        nodes: s.nodes.filter((n) => !toDelete.some((d) => d.id === n.id)),
+        selectedPath: s.selectedPath === path ? null : s.selectedPath,
+        lastPersistenceError: null,
+      }));
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        set({ lastPersistenceError: normalizeStorageError(err).message });
+      } else {
+        set((s) => ({
+          nodes: s.nodes.filter((n) => !toDelete.some((d) => d.id === n.id)),
+          selectedPath: s.selectedPath === path ? null : s.selectedPath,
+        }));
+      }
     }
-
-    set((s) => ({
-      nodes: s.nodes.filter((n) => !toDelete.some((d) => d.id === n.id)),
-      selectedPath: s.selectedPath === path ? null : s.selectedPath,
-    }));
   },
 
   duplicateNode: async (path) => {

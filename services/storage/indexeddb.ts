@@ -21,11 +21,35 @@ interface CodeIdeDB extends DBSchema {
 const DB_NAME = 'code-ide-vfs';
 const DB_VERSION = 1;
 
+export class StorageError extends Error {
+  readonly isQuotaExceeded: boolean;
+  constructor(message: string, isQuotaExceeded = false) {
+    super(message);
+    this.name = 'StorageError';
+    this.isQuotaExceeded = isQuotaExceeded;
+  }
+}
+
+export function normalizeStorageError(err: unknown): StorageError {
+  if (err instanceof StorageError) return err;
+  const domErr = err as { name?: string; message?: string } | null;
+  const isQuota =
+    domErr?.name === 'QuotaExceededError' ||
+    domErr?.name === 'NS_ERROR_DOM_QUOTA_REACHED';
+  if (isQuota) {
+    return new StorageError(
+      'Armazenamento local (IndexedDB) sem espaço disponível. Exporte ou remova projetos antigos.',
+      true
+    );
+  }
+  return new StorageError(domErr?.message || 'Erro ao persistir dados no IndexedDB.');
+}
+
 let dbPromise: Promise<IDBPDatabase<CodeIdeDB>> | null = null;
 
 export function getIdeDB(): Promise<IDBPDatabase<CodeIdeDB>> {
   if (typeof window === 'undefined') {
-    return Promise.reject(new Error('IndexedDB is only available in browser environments.'));
+    return Promise.reject(new StorageError('IndexedDB is only available in browser environments.'));
   }
   if (!dbPromise) {
     dbPromise = openDB<CodeIdeDB>(DB_NAME, DB_VERSION, {
@@ -42,6 +66,12 @@ export function getIdeDB(): Promise<IDBPDatabase<CodeIdeDB>> {
           timelineStore.createIndex('by-project-file', ['projectId', 'filePath']);
         }
       },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((err) => {
+      dbPromise = null;
+      throw normalizeStorageError(err);
     });
   }
   return dbPromise;
@@ -74,8 +104,29 @@ export async function dbGetProjectFiles(projectId: string): Promise<FSNode[]> {
 }
 
 export async function dbPutFileNode(node: FSNode): Promise<void> {
-  const db = await getIdeDB();
-  await db.put('files', node);
+  try {
+    const db = await getIdeDB();
+    await db.put('files', node);
+  } catch (err) {
+    throw normalizeStorageError(err);
+  }
+}
+
+export async function dbBatchUpdateFiles(deleteIds: string[], putNodes: FSNode[]): Promise<void> {
+  if (deleteIds.length === 0 && putNodes.length === 0) return;
+  try {
+    const db = await getIdeDB();
+    const tx = db.transaction('files', 'readwrite');
+    for (const id of deleteIds) {
+      await tx.store.delete(id);
+    }
+    for (const node of putNodes) {
+      await tx.store.put(node);
+    }
+    await tx.done;
+  } catch (err) {
+    throw normalizeStorageError(err);
+  }
 }
 
 export async function dbDeleteFileNode(nodeId: string): Promise<void> {
