@@ -10,6 +10,8 @@
 
 **CODE IDE** is an open-source, browser-based Integrated Development Environment (IDE) built with Next.js, Monaco Editor, WebContainers, and AI assistance. Designed for speed, modularity, and accessibility, it brings a desktop-class coding experience directly to the browser — installable as a **Progressive Web App (PWA)**.
 
+![CODE IDE Workspace](public/assets/code-ide-preview.jpg)
+
 ---
 
 ## Key Features
