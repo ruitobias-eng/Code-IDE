@@ -80,6 +80,12 @@ export interface InlineDiffProposal {
   proposedContent: string;
   summary: string;
   createdAt: number;
+  mode?: 'ai-proposal' | 'git-diff';
+  originalLabel?: string;
+  modifiedLabel?: string;
+  staged?: boolean;
+  isBinary?: boolean;
+  truncated?: boolean;
 }
 
 export type SplitDirection = 'none' | 'horizontal' | 'vertical';

@@ -1,36 +1,62 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { GitManager, isSafeRepoPath } from '@/services/git/GitManager';
-import { NodeGitAdapter } from '@/services/git/NodeGitAdapter';
+import { GitManager, isSafeBranchName, isSafeRepoPath } from '@/services/git/GitManager';
+import { MAX_DIFF_CHARS, NodeGitAdapter } from '@/services/git/NodeGitAdapter';
 import {
   WorkspaceAuthError,
   authenticateRequest,
   resolveAuthorizedWorkspacePath,
+  sanitizeGitErrorMessage,
 } from '@/services/git/workspace-resolver';
+import { checkRateLimit } from '@/lib/rate-limit';
 
-const MAX_DIFF_CHARS = 50_000;
 const MAX_LOG_LIMIT = 50;
+const MAX_COMMIT_MESSAGE_CHARS = 4_000;
+const PRIVATE_HEADERS = { 'Cache-Control': 'no-store' };
 
-function getAuthorizedGitManager(req: NextRequest, workspaceId: string | null): GitManager {
-  const { userId } = authenticateRequest(req.headers.get('authorization'));
-  const workspacePath = resolveAuthorizedWorkspacePath(userId, workspaceId);
-  return new GitManager(new NodeGitAdapter(workspacePath));
+function jsonResponse(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: PRIVATE_HEADERS });
 }
 
-function handleGitError(error: unknown, fallbackMessage: string) {
-  if (error instanceof WorkspaceAuthError) {
-    return NextResponse.json({ error: error.message }, { status: error.statusCode });
+function getAuthorizedGitContext(
+  req: NextRequest,
+  workspaceId: string | null
+): { git: GitManager; workspacePath: string } {
+  const { userId } = authenticateRequest(req.headers.get('authorization'));
+  const rate = checkRateLimit(`git:${userId}`, 300, 60_000);
+  if (!rate.allowed) {
+    throw new WorkspaceAuthError('Too many Git requests. Please wait a moment.', 429);
   }
-  const message = error instanceof Error ? error.message : fallbackMessage;
-  return NextResponse.json({ error: message }, { status: 500 });
+  const workspacePath = resolveAuthorizedWorkspacePath(userId, workspaceId);
+  return { git: new GitManager(new NodeGitAdapter(workspacePath)), workspacePath };
+}
+
+function handleGitError(error: unknown, fallbackMessage: string, workspacePath?: string) {
+  if (error instanceof WorkspaceAuthError) {
+    return jsonResponse(
+      { error: sanitizeGitErrorMessage(error.message, workspacePath) },
+      error.statusCode
+    );
+  }
+  const rawMessage = error instanceof Error ? error.message : fallbackMessage;
+  return jsonResponse({ error: sanitizeGitErrorMessage(rawMessage, workspacePath) }, 500);
 }
 
 export async function GET(req: NextRequest) {
+  let workspacePath: string | undefined;
   try {
     const workspaceId = req.nextUrl.searchParams.get('workspaceId');
-    const git = getAuthorizedGitManager(req, workspaceId);
+    const rawLimit = Number(req.nextUrl.searchParams.get('logLimit') ?? '20');
+    const logLimit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LOG_LIMIT)
+      : 20;
+
+    const ctx = getAuthorizedGitContext(req, workspaceId);
+    workspacePath = ctx.workspacePath;
+    const { git } = ctx;
+
     const isRepo = await git.isRepository();
     if (!isRepo) {
-      return NextResponse.json({
+      return jsonResponse({
         isRepository: false,
         branch: null,
         branches: [],
@@ -44,11 +70,11 @@ export async function GET(req: NextRequest) {
       git.getCurrentBranch(),
       git.listBranches(),
       git.refreshStatus(),
-      git.getLog(20),
+      git.getLog(logLimit),
       git.listRemotes(),
     ]);
 
-    return NextResponse.json({
+    return jsonResponse({
       isRepository: true,
       branch,
       branches,
@@ -57,73 +83,105 @@ export async function GET(req: NextRequest) {
       remotes,
     });
   } catch (error) {
-    return handleGitError(error, 'Git status failed');
+    return handleGitError(error, 'Git status failed', workspacePath);
   }
 }
 
 export async function POST(req: NextRequest) {
+  let workspacePath: string | undefined;
   try {
-    const body = (await req.json()) as {
-      workspaceId?: string;
-      action?: string;
-      path?: string;
-      message?: string;
-      branch?: string;
-      staged?: boolean;
+    let parsed: unknown;
+    try {
+      parsed = await req.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse({ error: 'Request body must be a JSON object.' }, 400);
+    }
+
+    const body = parsed as {
+      workspaceId?: unknown;
+      action?: unknown;
+      path?: unknown;
+      message?: unknown;
+      branch?: unknown;
+      staged?: unknown;
     };
 
-    const git = getAuthorizedGitManager(req, body.workspaceId ?? null);
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : null;
+    const ctx = getAuthorizedGitContext(req, workspaceId);
+    workspacePath = ctx.workspacePath;
+    const { git } = ctx;
+
+    const isRepo = await git.isRepository();
+    if (!isRepo) {
+      return jsonResponse({ error: 'Workspace is not a Git repository.' }, 400);
+    }
 
     switch (body.action) {
       case 'stage': {
-        if (!body.path || !isSafeRepoPath(body.path)) {
-          return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
+        if (typeof body.path !== 'string' || !isSafeRepoPath(body.path)) {
+          return jsonResponse({ error: 'Invalid path' }, 400);
         }
         await git.stage(body.path);
-        return NextResponse.json({ ok: true, files: await git.refreshStatus() });
+        return jsonResponse({ ok: true, files: await git.refreshStatus() });
+      }
+      case 'stageAll': {
+        await git.stageAll();
+        return jsonResponse({ ok: true, files: await git.refreshStatus() });
       }
       case 'unstage': {
-        if (!body.path || !isSafeRepoPath(body.path)) {
-          return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
+        if (typeof body.path !== 'string' || !isSafeRepoPath(body.path)) {
+          return jsonResponse({ error: 'Invalid path' }, 400);
         }
         await git.unstage(body.path);
-        return NextResponse.json({ ok: true, files: await git.refreshStatus() });
+        return jsonResponse({ ok: true, files: await git.refreshStatus() });
+      }
+      case 'unstageAll': {
+        await git.unstageAll();
+        return jsonResponse({ ok: true, files: await git.refreshStatus() });
       }
       case 'diff': {
-        if (!body.path || !isSafeRepoPath(body.path)) {
-          return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
+        if (typeof body.path !== 'string' || !isSafeRepoPath(body.path)) {
+          return jsonResponse({ error: 'Invalid path' }, 400);
         }
-        const rawDiff = await git.getDiff(body.path, Boolean(body.staged));
-        return NextResponse.json({
-          diff: rawDiff.slice(0, MAX_DIFF_CHARS),
-          truncated: rawDiff.length > MAX_DIFF_CHARS,
+        const fileDiff = await git.getFileDiff(body.path, Boolean(body.staged));
+        return jsonResponse({
+          ...fileDiff,
+          diff: fileDiff.diff.slice(0, MAX_DIFF_CHARS),
+          truncated: fileDiff.truncated || fileDiff.diff.length > MAX_DIFF_CHARS,
         });
       }
       case 'commit': {
-        if (!body.message || !body.message.trim()) {
-          return NextResponse.json({ error: 'Commit message is required' }, { status: 400 });
+        if (typeof body.message !== 'string' || !body.message.trim()) {
+          return jsonResponse({ error: 'Commit message is required' }, 400);
+        }
+        if (body.message.includes('\0') || body.message.length > MAX_COMMIT_MESSAGE_CHARS) {
+          return jsonResponse({ error: 'Commit message is invalid or exceeds maximum length.' }, 400);
         }
         const commit = await git.commit(body.message);
-        return NextResponse.json({ ok: true, commit });
+        return jsonResponse({ ok: true, commit });
       }
       case 'createBranch': {
-        if (!body.branch) {
-          return NextResponse.json({ error: 'Branch name is required' }, { status: 400 });
+        if (typeof body.branch !== 'string' || !isSafeBranchName(body.branch)) {
+          return jsonResponse({ error: 'Invalid branch name' }, 400);
         }
         await git.createBranch(body.branch);
-        return NextResponse.json({ ok: true, branches: await git.listBranches() });
+        return jsonResponse({ ok: true, branches: await git.listBranches() });
       }
       case 'checkout': {
-        if (!body.branch) {
-          return NextResponse.json({ error: 'Branch name is required' }, { status: 400 });
+        if (typeof body.branch !== 'string' || !isSafeBranchName(body.branch)) {
+          return jsonResponse({ error: 'Invalid branch name' }, 400);
         }
         await git.checkout(body.branch);
-        return NextResponse.json({ ok: true, branch: await git.getCurrentBranch() });
+        return jsonResponse({ ok: true, branch: await git.getCurrentBranch() });
       }
       default:
-        return NextResponse.json({ error: 'Unsupported Git action' }, { status: 400 });
+        return jsonResponse({ error: 'Unsupported Git action' }, 400);
     }
   } catch (error) {
-    return handleGitError(error, 'Git operation failed');
+    return handleGitError(error, 'Git operation failed', workspacePath);
   }
 }

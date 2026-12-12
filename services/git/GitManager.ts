@@ -1,26 +1,77 @@
-import type { GitAdapter, GitCommitInfo, GitFileStatus, GitRemoteInfo } from './GitTypes';
+import type {
+  GitAdapter,
+  GitCommitInfo,
+  GitDiffContent,
+  GitFileStatus,
+  GitRemoteInfo,
+} from './GitTypes';
 
 type StatusListener = (files: GitFileStatus[]) => void;
 
+const MAX_LOG_LIMIT = 50;
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const WINDOWS_DRIVE_REGEX = /^[a-zA-Z]:/;
+const INVALID_BRANCH_CHARS_REGEX = /[\s~^:?*[\]\\]|\.\.|@\{|\/\//;
+
 export function sanitizeGitRemoteUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) {
-      parsed.username = '';
-      parsed.password = '';
+  if (rawUrl.includes('://')) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.username || parsed.password) {
+        parsed.username = '';
+        parsed.password = '';
+      }
+      return parsed.toString();
+    } catch {
+      return rawUrl.replace(/\/\/[^@/\s]+@/g, '//');
     }
-    return parsed.toString();
-  } catch {
-    return rawUrl.replace(/\/\/[^@/]+@/g, '//');
   }
+  return rawUrl
+    .replace(/\/\/[^@/\s]+@/g, '//')
+    .replace(/^([^:/\s]+):[^@/\s]+@/g, '$1@');
 }
 
-export function isSafeRepoPath(path: string): boolean {
-  const trimmed = path.trim();
-  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('..') || trimmed.includes('\0')) {
+export function isSafeRepoPath(filePath: string): boolean {
+  if (typeof filePath !== 'string') return false;
+  const trimmed = filePath.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    WINDOWS_DRIVE_REGEX.test(trimmed) ||
+    CONTROL_CHAR_REGEX.test(filePath)
+  ) {
     return false;
   }
+  const segments = trimmed.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg === '.git') {
+      return false;
+    }
+  }
   return true;
+}
+
+export function isSafeBranchName(name: string): boolean {
+  if (typeof name !== 'string') return false;
+  const clean = name.trim();
+  if (
+    !clean ||
+    clean.length > 128 ||
+    clean === '@' ||
+    clean.startsWith('-') ||
+    clean.startsWith('/') ||
+    clean.endsWith('/') ||
+    clean.startsWith('.') ||
+    clean.endsWith('.') ||
+    clean.endsWith('.lock') ||
+    CONTROL_CHAR_REGEX.test(name) ||
+    INVALID_BRANCH_CHARS_REGEX.test(clean)
+  ) {
+    return false;
+  }
+  return clean.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
 export class GitManager {
@@ -62,11 +113,21 @@ export class GitManager {
     await this.refreshStatus();
   }
 
+  async stageAll(): Promise<void> {
+    await this.adapter.stageAll();
+    await this.refreshStatus();
+  }
+
   async unstage(path: string): Promise<void> {
     if (!isSafeRepoPath(path)) {
       throw new Error(`Invalid repository path: "${path}"`);
     }
     await this.adapter.unstage(path);
+    await this.refreshStatus();
+  }
+
+  async unstageAll(): Promise<void> {
+    await this.adapter.unstageAll();
     await this.refreshStatus();
   }
 
@@ -77,8 +138,32 @@ export class GitManager {
     return this.adapter.getDiff(path, staged);
   }
 
+  async getFileDiff(path: string, staged = false): Promise<GitDiffContent> {
+    if (!isSafeRepoPath(path)) {
+      throw new Error(`Invalid repository path: "${path}"`);
+    }
+    if (this.adapter.getFileDiff) {
+      return this.adapter.getFileDiff(path, staged);
+    }
+    const diff = await this.adapter.getDiff(path, staged);
+    return {
+      path,
+      staged,
+      diff,
+      originalContent: '',
+      modifiedContent: diff,
+      originalLabel: staged ? 'HEAD' : 'Index',
+      modifiedLabel: staged ? 'Index (Staged)' : 'Working Tree',
+      isBinary: false,
+      truncated: false,
+    };
+  }
+
   async commit(message: string): Promise<GitCommitInfo> {
-    const trimmed = message.trim();
+    if (typeof message !== 'string') {
+      throw new Error('Commit message must be a string.');
+    }
+    const trimmed = message.replace(/\0/g, '').trim();
     if (!trimmed) {
       throw new Error('Commit message cannot be empty.');
     }
@@ -96,20 +181,27 @@ export class GitManager {
   }
 
   async createBranch(name: string): Promise<void> {
-    const clean = name.trim();
-    if (!clean || /\s|\.\./.test(clean)) {
+    const clean = typeof name === 'string' ? name.trim() : '';
+    if (!isSafeBranchName(clean)) {
       throw new Error(`Invalid branch name: "${name}"`);
     }
     await this.adapter.createBranch(clean);
   }
 
   async checkout(branch: string): Promise<void> {
-    await this.adapter.checkout(branch);
+    const clean = typeof branch === 'string' ? branch.trim() : '';
+    if (!isSafeBranchName(clean)) {
+      throw new Error(`Invalid branch name: "${branch}"`);
+    }
+    await this.adapter.checkout(clean);
     await this.refreshStatus();
   }
 
   async getLog(limit = 20): Promise<GitCommitInfo[]> {
-    return this.adapter.getLog(limit);
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.max(1, Math.floor(limit)), MAX_LOG_LIMIT)
+      : 20;
+    return this.adapter.getLog(safeLimit);
   }
 
   async listRemotes(): Promise<GitRemoteInfo[]> {

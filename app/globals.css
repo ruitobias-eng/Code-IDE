@@ -6,6 +6,8 @@
 
 :root,
 [data-theme="dark-modern"] {
+  --font-sans: 'Plus Jakarta Sans';
+  --font-mono: 'JetBrains Mono';
   --ide-bg: #18181b;
   --ide-activity: #18181b;
   --ide-sidebar: #18181b;

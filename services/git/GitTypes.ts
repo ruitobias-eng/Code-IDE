@@ -18,6 +18,18 @@ export interface GitRemoteInfo {
   url: string; // Always sanitized (no embedded credentials)
 }
 
+export interface GitDiffContent {
+  path: string;
+  staged: boolean;
+  diff: string;
+  originalContent: string;
+  modifiedContent: string;
+  originalLabel: string;
+  modifiedLabel: string;
+  isBinary: boolean;
+  truncated: boolean;
+}
+
 export interface GitAdapterCapabilities {
   supportsLocalRepo: boolean;
   supportsRemote: boolean;
@@ -33,8 +45,11 @@ export interface GitAdapter {
   checkout(branch: string): Promise<void>;
   getStatus(): Promise<GitFileStatus[]>;
   stage(path: string): Promise<void>;
+  stageAll(): Promise<void>;
   unstage(path: string): Promise<void>;
+  unstageAll(): Promise<void>;
   getDiff(path: string, staged?: boolean): Promise<string>;
+  getFileDiff?(path: string, staged?: boolean): Promise<GitDiffContent>;
   commit(message: string): Promise<GitCommitInfo>;
   getLog(limit?: number): Promise<GitCommitInfo[]>;
   listRemotes(): Promise<GitRemoteInfo[]>;

@@ -380,7 +380,7 @@ export const EditorWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Inline Diff Action Bar */}
+      {/* Inline / Git Diff Action Bar */}
       {showDiffForActive && activeDiff && (
         <div
           className="flex items-center justify-between gap-3 px-3 py-1.5 border-b text-xs shrink-0"
@@ -389,27 +389,56 @@ export const EditorWorkspace: React.FC = () => {
             backgroundColor: 'var(--ide-elevated)',
           }}
         >
-          <div className="truncate font-medium">
-            Inline Diff Review: <span className="opacity-80">{activeDiff.filePath}</span>
+          <div className="truncate font-medium flex items-center gap-2 min-w-0">
+            <span className="truncate">
+              {activeDiff.mode === 'git-diff'
+                ? `Git Diff (${activeDiff.staged ? 'Staged' : 'Unstaged'}): `
+                : 'Inline Diff Review: '}
+              <span className="opacity-80">{activeDiff.filePath}</span>
+            </span>
+            {activeDiff.mode === 'git-diff' && activeDiff.originalLabel && activeDiff.modifiedLabel && (
+              <span className="text-[10px] opacity-65 font-mono-tabular whitespace-nowrap shrink-0">
+                {activeDiff.originalLabel} → {activeDiff.modifiedLabel}
+              </span>
+            )}
+            {activeDiff.truncated && (
+              <span className="text-[10px] text-amber-400 font-mono-tabular whitespace-nowrap shrink-0">
+                truncated
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleAcceptDiff}
-              className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px]"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Keep
-            </button>
-            <button
-              type="button"
-              onClick={handleRejectDiff}
-              className="flex items-center gap-1 px-2.5 py-1 border hover:bg-[var(--ide-hover)] text-[11px]"
-              style={{ borderColor: 'var(--ide-border)' }}
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              Undo
-            </button>
+            {activeDiff.mode === 'git-diff' ? (
+              <button
+                type="button"
+                onClick={handleRejectDiff}
+                className="flex items-center gap-1 px-2.5 py-1 border hover:bg-[var(--ide-hover)] text-[11px]"
+                style={{ borderColor: 'var(--ide-border)' }}
+              >
+                <X className="w-3.5 h-3.5" />
+                Close Diff
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleAcceptDiff}
+                  className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px]"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRejectDiff}
+                  className="flex items-center gap-1 px-2.5 py-1 border hover:bg-[var(--ide-hover)] text-[11px]"
+                  style={{ borderColor: 'var(--ide-border)' }}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -454,19 +483,35 @@ export const EditorWorkspace: React.FC = () => {
               </div>
             </div>
           ) : showDiffForActive && activeDiff ? (
-            <MonacoDiffEditor
-              height="100%"
-              language={activeTab.language}
-              theme={monacoTheme}
-              original={activeDiff.originalContent}
-              modified={activeDiff.proposedContent}
-              options={{
-                readOnly: true,
-                fontSize,
-                renderSideBySide: true,
-                minimap: { enabled: minimap },
-              }}
-            />
+            activeDiff.isBinary ? (
+              <div className="flex flex-col items-center justify-center h-full p-6 text-center space-y-2 text-xs">
+                <div className="font-semibold">Binary File Diff Unavailable</div>
+                <p className="opacity-70 max-w-md font-mono-tabular">
+                  {activeDiff.filePath} ({activeDiff.originalLabel ?? 'Original'} → {activeDiff.modifiedLabel ?? 'Modified'})
+                </p>
+                <p className="opacity-60 max-w-md">
+                  Git detected binary content for this file, so side-by-side text comparison is disabled.
+                </p>
+              </div>
+            ) : (
+              <MonacoDiffEditor
+                height="100%"
+                language={activeTab.language}
+                theme={monacoTheme}
+                original={activeDiff.originalContent}
+                modified={activeDiff.proposedContent}
+                keepCurrentOriginalModel
+                keepCurrentModifiedModel
+                options={{
+                  readOnly: true,
+                  fontSize,
+                  renderSideBySide: true,
+                  automaticLayout: true,
+                  scrollBeyondLastLine: false,
+                  minimap: { enabled: minimap },
+                }}
+              />
+            )
           ) : (
             <MonacoEditor
               height="100%"

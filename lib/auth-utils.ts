@@ -1,7 +1,20 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+
+const BASE64URL_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
+
+const globalForAuth = globalThis as typeof globalThis & {
+  __codeIdeEphemeralJwtSecret?: string;
+};
 
 function getJwtSecret(): string {
-  return process.env.JWT_SECRET || 'dev-only-jwt-secret-change-in-production';
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (!globalForAuth.__codeIdeEphemeralJwtSecret) {
+    globalForAuth.__codeIdeEphemeralJwtSecret = randomBytes(32).toString('hex');
+  }
+  return globalForAuth.__codeIdeEphemeralJwtSecret;
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -17,7 +30,10 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(padded, 'base64').toString('utf8');
 }
 
-export function signJwt(payload: Record<string, unknown>, expiresInSeconds = 60 * 60 * 24 * 7): string {
+export function signJwt(
+  payload: Record<string, unknown>,
+  expiresInSeconds = 60 * 60 * 24 * 7
+): string {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const now = Math.floor(Date.now() / 1000);
   const body = base64UrlEncode(
@@ -30,9 +46,32 @@ export function signJwt(payload: Record<string, unknown>, expiresInSeconds = 60 
 }
 
 export function verifyJwt(token: string): Record<string, unknown> | null {
+  if (typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
+  if (
+    !BASE64URL_SEGMENT_REGEX.test(header) ||
+    !BASE64URL_SEGMENT_REGEX.test(body) ||
+    !BASE64URL_SEGMENT_REGEX.test(sig)
+  ) {
+    return null;
+  }
+
+  let parsedHeader: unknown;
+  try {
+    parsedHeader = JSON.parse(base64UrlDecode(header));
+  } catch {
+    return null;
+  }
+  if (
+    !parsedHeader ||
+    typeof parsedHeader !== 'object' ||
+    (parsedHeader as Record<string, unknown>).alg !== 'HS256'
+  ) {
+    return null;
+  }
+
   const expectedSig = base64UrlEncode(
     createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest()
   );
@@ -44,11 +83,18 @@ export function verifyJwt(token: string): Record<string, unknown> | null {
   }
 
   try {
-    const decoded = JSON.parse(base64UrlDecode(body)) as Record<string, unknown>;
-    if (typeof decoded.exp === 'number' && decoded.exp < Math.floor(Date.now() / 1000)) {
+    const decoded: unknown = JSON.parse(base64UrlDecode(body));
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
       return null;
     }
-    return decoded;
+    const claims = decoded as Record<string, unknown>;
+    if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) {
+      return null;
+    }
+    if (claims.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return claims;
   } catch {
     return null;
   }

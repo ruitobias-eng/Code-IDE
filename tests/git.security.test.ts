@@ -1,44 +1,104 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { signJwt } from '@/lib/auth-utils';
+import { GET, POST } from '@/app/api/git/route';
+import { signJwt, verifyJwt } from '@/lib/auth-utils';
 import {
   WorkspaceAuthError,
   authenticateRequest,
   resolveAuthorizedWorkspacePath,
+  resolveContainedRepoPath,
+  sanitizeGitErrorMessage,
 } from '@/services/git/workspace-resolver';
+
+function forgeToken(header: Record<string, unknown>, payload: Record<string, unknown>, secret: string): string {
+  const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const h = b64(header);
+  const p = b64(payload);
+  const sig = createHmac('sha256', secret).update(`${h}.${p}`).digest('base64url');
+  return `${h}.${p}.${sig}`;
+}
 
 describe('Git Workspace Isolation & Security', () => {
   const tempRoots: string[] = [];
+  const originalJwtSecret = process.env.JWT_SECRET;
 
   afterEach(() => {
     delete process.env.WORKSPACES_ROOT;
+    if (originalJwtSecret === undefined) {
+      delete process.env.JWT_SECRET;
+    } else {
+      process.env.JWT_SECRET = originalJwtSecret;
+    }
     for (const dir of tempRoots.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('rejects missing or invalid authentication tokens with 401', () => {
+  it('rejects missing, malformed, expired, alg:none, and legacy hardcoded-secret JWTs', () => {
+    delete process.env.JWT_SECRET;
+
     expect(() => authenticateRequest(null)).toThrow(WorkspaceAuthError);
+    expect(() => authenticateRequest('Bearer ')).toThrow(WorkspaceAuthError);
     expect(() => authenticateRequest('Bearer invalid.token.here')).toThrow(/Invalid or expired/);
+
+    const expired = signJwt({ sub: 'user-123' }, -10);
+    expect(verifyJwt(expired)).toBeNull();
+
+    const legacyForged = forgeToken(
+      { alg: 'HS256', typ: 'JWT' },
+      { sub: 'victim', exp: Math.floor(Date.now() / 1000) + 3600 },
+      'dev-only-jwt-secret-change-in-production'
+    );
+    expect(verifyJwt(legacyForged)).toBeNull();
+
+    const algNone = forgeToken(
+      { alg: 'none', typ: 'JWT' },
+      { sub: 'victim', exp: Math.floor(Date.now() / 1000) + 3600 },
+      ''
+    );
+    expect(verifyJwt(algNone)).toBeNull();
   });
 
-  it('accepts valid JWT and extracts userId', () => {
+  it('accepts valid JWT and rejects unsafe subject claims', () => {
     const token = signJwt({ sub: 'user-123' }, 3600);
     expect(authenticateRequest(`Bearer ${token}`)).toEqual({ userId: 'user-123' });
+
+    const traversalSub = signJwt({ sub: '../admin' }, 3600);
+    expect(() => authenticateRequest(`Bearer ${traversalSub}`)).toThrow(/Invalid or expired/);
   });
 
-  it('blocks path traversal and missing workspaces', () => {
+  it('blocks path traversal, cross-user access, and workspace/user symlinks', () => {
     const root = mkdtempSync(join(tmpdir(), 'code-ide-ws-'));
-    tempRoots.push(root);
+    const outside = mkdtempSync(join(tmpdir(), 'code-ide-outside-'));
+    tempRoots.push(root, outside);
     process.env.WORKSPACES_ROOT = root;
 
-    expect(() => resolveAuthorizedWorkspacePath('user-a', '../user-b/secret')).toThrow(/Invalid workspaceId/);
+    const userADir = join(root, 'user-a');
+    const userBWs = join(root, 'user-b', 'secret-repo');
+    mkdirSync(userADir, { recursive: true });
+    mkdirSync(userBWs, { recursive: true });
+    writeFileSync(join(outside, 'secret.txt'), 'TOP_SECRET\n', 'utf8');
+
+    // Workspace symlink pointing outside root
+    symlinkSync(outside, join(userADir, 'escape-outside'));
+    // Workspace symlink pointing to another user's workspace
+    symlinkSync(userBWs, join(userADir, 'escape-user-b'));
+    // User directory symlink pointing outside root
+    symlinkSync(outside, join(root, 'symlink-user'));
+
+    expect(() => resolveAuthorizedWorkspacePath('user-a', '../user-b/secret-repo')).toThrow(/Invalid workspaceId/);
     expect(() => resolveAuthorizedWorkspacePath('user-a', 'non-existent')).toThrow(/not found/);
+    expect(() => resolveAuthorizedWorkspacePath('user-a', 'escape-outside')).toThrow(/Forbidden/);
+    expect(() => resolveAuthorizedWorkspacePath('user-a', 'escape-user-b')).toThrow(/Forbidden/);
+    expect(() => resolveAuthorizedWorkspacePath('symlink-user', 'anything')).toThrow(/Forbidden/);
   });
 
-  it('resolves authorized workspace strictly under user root', () => {
+  it('resolves canonical authorized workspace strictly under user root', () => {
     const root = mkdtempSync(join(tmpdir(), 'code-ide-ws-'));
     tempRoots.push(root);
     process.env.WORKSPACES_ROOT = root;
@@ -46,7 +106,109 @@ describe('Git Workspace Isolation & Security', () => {
     const wsDir = join(root, 'user-a', 'my-app');
     mkdirSync(wsDir, { recursive: true });
 
-    expect(resolveAuthorizedWorkspacePath('user-a', 'my-app')).toBe(wsDir);
+    expect(resolveAuthorizedWorkspacePath('user-a', 'my-app')).toBe(realpathSync(wsDir));
     expect(() => resolveAuthorizedWorkspacePath('user-b', 'my-app')).toThrow(/not found/);
+  });
+
+  it('blocks directory symlinks, escaping leaf symlinks, and dangling symlinks inside a repository', () => {
+    const repoDir = mkdtempSync(join(tmpdir(), 'code-ide-repo-'));
+    const outside = mkdtempSync(join(tmpdir(), 'code-ide-outside-'));
+    tempRoots.push(repoDir, outside);
+
+    writeFileSync(join(outside, 'passwd.txt'), 'root:x:0:0\n', 'utf8');
+    symlinkSync(join(outside, 'passwd.txt'), join(repoDir, 'leak.txt'));
+    symlinkSync(outside, join(repoDir, 'linked-dir'));
+    symlinkSync(join(outside, 'missing.txt'), join(repoDir, 'dangling.txt'));
+
+    expect(() => resolveContainedRepoPath(repoDir, 'leak.txt')).toThrow(/Forbidden/);
+    expect(() => resolveContainedRepoPath(repoDir, 'linked-dir/passwd.txt')).toThrow(/forbidden/i);
+    expect(() => resolveContainedRepoPath(repoDir, 'dangling.txt')).toThrow(/forbidden/i);
+  });
+
+  it('prevents inheriting a parent Git repository outside the authorized workspace', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'code-ide-parent-git-'));
+    tempRoots.push(root);
+    process.env.WORKSPACES_ROOT = root;
+
+    // Initialize a git repository at the parent root, NOT inside user-a/plain-folder
+    execFileSync('git', ['init'], { cwd: root });
+    const plainWs = join(root, 'user-a', 'plain-folder');
+    mkdirSync(plainWs, { recursive: true });
+
+    const token = signJwt({ sub: 'user-a' }, 3600);
+    const req = new NextRequest('http://localhost:3000/api/git?workspaceId=plain-folder', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { isRepository: boolean };
+    expect(body.isRepository).toBe(false);
+  });
+
+  it('blocks arbitrary actions, flag injection, symlink diff leakage, and cross-user requests via /api/git', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'code-ide-api-sec-'));
+    const outside = mkdtempSync(join(tmpdir(), 'code-ide-api-outside-'));
+    tempRoots.push(root, outside);
+    process.env.WORKSPACES_ROOT = root;
+
+    const wsA = join(root, 'user-a', 'repo-a');
+    mkdirSync(wsA, { recursive: true });
+    execFileSync('git', ['init'], { cwd: wsA });
+    execFileSync('git', ['config', 'user.email', 'a@example.com'], { cwd: wsA });
+    execFileSync('git', ['config', 'user.name', 'User A'], { cwd: wsA });
+    writeFileSync(join(wsA, 'index.ts'), 'export const ok = true;\n', 'utf8');
+    writeFileSync(join(outside, 'secret.env'), 'SECRET_KEY=super_secret\n', 'utf8');
+    symlinkSync(join(outside, 'secret.env'), join(wsA, 'leak.env'));
+
+    const tokenA = signJwt({ sub: 'user-a' }, 3600);
+    const tokenB = signJwt({ sub: 'user-b' }, 3600);
+
+    const post = (token: string, payload: Record<string, unknown>) =>
+      POST(
+        new NextRequest('http://localhost:3000/api/git', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        })
+      );
+
+    // Cross-user isolation
+    const crossUser = await post(tokenB, { workspaceId: 'repo-a', action: 'stage', path: 'index.ts' });
+    expect(crossUser.status).toBe(404);
+
+    // Arbitrary / unsupported command action
+    const arbitrary = await post(tokenA, { workspaceId: 'repo-a', action: 'exec', command: 'id' });
+    expect(arbitrary.status).toBe(400);
+
+    // Branch flag injection
+    const flagBranch = await post(tokenA, { workspaceId: 'repo-a', action: 'createBranch', branch: '-M' });
+    expect(flagBranch.status).toBe(400);
+    const flagCheckout = await post(tokenA, { workspaceId: 'repo-a', action: 'checkout', branch: '--detach' });
+    expect(flagCheckout.status).toBe(400);
+
+    // Symlink content disclosure via diff
+    const symlinkDiff = await post(tokenA, { workspaceId: 'repo-a', action: 'diff', path: 'leak.env', staged: false });
+    expect(symlinkDiff.status).toBe(403);
+    expect(await symlinkDiff.text()).not.toContain('SUPER_SECRET');
+
+    // .git internal file protection
+    const dotGitDiff = await post(tokenA, { workspaceId: 'repo-a', action: 'diff', path: '.git/config', staged: false });
+    expect(dotGitDiff.status).toBe(400);
+
+    // Cache-Control: no-store header set on authenticated responses
+    expect(dotGitDiff.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('redacts absolute paths and embedded remote credentials from Git error messages', () => {
+    const raw =
+      'Command failed: git fetch\nfatal: unable to access https://user:ghp_secret@github.com/org/repo.git in /tmp/ws/user-a/repo';
+    const sanitized = sanitizeGitErrorMessage(raw, '/tmp/ws/user-a/repo');
+    expect(sanitized).not.toContain('ghp_secret');
+    expect(sanitized).not.toContain('/tmp/ws/user-a/repo');
+    expect(sanitized).toContain('https://github.com/org/repo.git');
+    expect(sanitized).toContain('<workspace>');
   });
 });

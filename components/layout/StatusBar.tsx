@@ -16,6 +16,7 @@ import { useTerminalStore } from '@/stores/terminal.store';
 import { useAIStore } from '@/stores/ai.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useLayoutStore } from '@/stores/layout.store';
+import { useGitStore } from '@/stores/git.store';
 import { useOnlineStatus, usePWAInstall } from '@/hooks/use-pwa';
 
 export const StatusBar: React.FC = () => {
@@ -25,6 +26,10 @@ export const StatusBar: React.FC = () => {
   const { models, selectedModelId, totalSessionInputTokens, totalSessionOutputTokens } = useAIStore();
   const { tabSize } = useSettingsStore();
   const { openModule } = useLayoutStore();
+  const gitConnection = useGitStore((s) => s.connection);
+  const gitIsRepo = useGitStore((s) => s.isRepository);
+  const gitBranch = useGitStore((s) => s.branch);
+  const gitFiles = useGitStore((s) => s.files);
 
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -36,7 +41,12 @@ export const StatusBar: React.FC = () => {
 
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
   const warningCount = diagnostics.filter((d) => d.severity === 'warning').length;
-  const changedCount = nodes.filter((n) => n.type === 'file' && Boolean(n.gitStatus)).length;
+  const displayBranch =
+    gitConnection && gitIsRepo ? (gitBranch ?? 'detached') : (activeProject?.branch ?? 'main');
+  const changedCount =
+    gitConnection && gitIsRepo
+      ? gitFiles.length
+      : nodes.filter((n) => n.type === 'file' && Boolean(n.gitStatus)).length;
   const totalTokens = totalSessionInputTokens + totalSessionOutputTokens;
 
   return (
@@ -57,7 +67,7 @@ export const StatusBar: React.FC = () => {
             className="flex items-center gap-1 hover:opacity-100 opacity-85 whitespace-nowrap"
           >
             <GitBranch className="w-3.5 h-3.5" />
-            <span>{activeProject?.branch ?? 'main'}</span>
+            <span>{displayBranch}</span>
             {changedCount > 0 && <span>*{changedCount}</span>}
           </button>
 
