@@ -105,266 +105,276 @@ describe('NodeGitAdapter & Full Git Flow Integration (Real Git)', () => {
     expect(await git.listBranches()).toContain('feat/demo');
   });
 
-  it('executes the complete end-to-end flow: useGitStore -> git-client -> /api/git -> workspace-resolver -> GitManager -> NodeGitAdapter -> real Git', async () => {
-    const workspacesRoot = mkdtempSync(join(tmpdir(), 'code-ide-e2e-ws-'));
-    tempDirs.push(workspacesRoot);
-    process.env.WORKSPACES_ROOT = workspacesRoot;
+  // Spawns ~25 sequential real git CLI processes; 15s bound prevents Windows CI process-spawn slowness flakes
+  it(
+    'executes the complete end-to-end flow: useGitStore -> git-client -> /api/git -> workspace-resolver -> GitManager -> NodeGitAdapter -> real Git',
+    async () => {
+      const workspacesRoot = mkdtempSync(join(tmpdir(), 'code-ide-e2e-ws-'));
+      tempDirs.push(workspacesRoot);
+      process.env.WORKSPACES_ROOT = workspacesRoot;
 
-    const userId = 'audit-user';
-    const workspaceId = 'demo-repo';
-    const repoDir = join(workspacesRoot, userId, workspaceId);
-    mkdirSync(repoDir, { recursive: true });
+      const userId = 'audit-user';
+      const workspaceId = 'demo-repo';
+      const repoDir = join(workspacesRoot, userId, workspaceId);
+      mkdirSync(repoDir, { recursive: true });
 
-    // 1. Initialize real Git repo and local committer identity
-    execFileSync('git', ['init'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.email', 'audit@code-ide.local'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.name', 'Audit Engineer'], { cwd: repoDir });
-    execFileSync('git', ['remote', 'add', 'origin', 'https://token:secret123@github.com/org/demo.git'], {
-      cwd: repoDir,
-    });
+      // 1. Initialize real Git repo and local committer identity
+      execFileSync('git', ['init'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'audit@code-ide.local'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.name', 'Audit Engineer'], { cwd: repoDir });
+      execFileSync('git', ['remote', 'add', 'origin', 'https://token:secret123@github.com/org/demo.git'], {
+        cwd: repoDir,
+      });
 
-    const token = signJwt({ sub: userId }, 3600);
-    const opts = { workspaceId, token };
-    wireFetchToRouteHandlers();
+      const token = signJwt({ sub: userId }, 3600);
+      const opts = { workspaceId, token };
+      wireFetchToRouteHandlers();
 
-    useGitStore.getState().setConnection(opts);
+      useGitStore.getState().setConnection(opts);
 
-    // 2. Create files (including nested untracked file)
-    mkdirSync(join(repoDir, 'src'), { recursive: true });
-    writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 1;\n', 'utf8');
-    writeFileSync(join(repoDir, 'notes.md'), 'initial note\n', 'utf8');
+      // 2. Create files (including nested untracked file)
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 1;\n', 'utf8');
+      writeFileSync(join(repoDir, 'notes.md'), 'initial note\n', 'utf8');
 
-    // 3. Detect untracked files through store -> API
-    expect(await useGitStore.getState().refresh(opts)).toBe(true);
-    expect(useGitStore.getState().isRepository).toBe(true);
-    expect(useGitStore.getState().remotes).toEqual([
-      { name: 'origin', url: 'https://github.com/org/demo.git' },
-    ]);
-    expect(useGitStore.getState().files).toEqual(
-      expect.arrayContaining([
-        { path: 'src/app.ts', state: 'untracked', staged: false },
-        { path: 'notes.md', state: 'untracked', staged: false },
-      ])
-    );
+      // 3. Detect untracked files through store -> API
+      expect(await useGitStore.getState().refresh(opts)).toBe(true);
+      expect(useGitStore.getState().isRepository).toBe(true);
+      expect(useGitStore.getState().remotes).toEqual([
+        { name: 'origin', url: 'https://github.com/org/demo.git' },
+      ]);
+      expect(useGitStore.getState().files).toEqual(
+        expect.arrayContaining([
+          { path: 'src/app.ts', state: 'untracked', staged: false },
+          { path: 'notes.md', state: 'untracked', staged: false },
+        ])
+      );
 
-    // Inspect untracked file diff content for Monaco Diff Editor
-    const untrackedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
-    expect(untrackedDiff?.originalContent).toBe('');
-    expect(untrackedDiff?.modifiedContent).toBe('export const version = 1;\n');
-    expect(untrackedDiff?.isBinary).toBe(false);
+      // Inspect untracked file diff content for Monaco Diff Editor
+      const untrackedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
+      expect(untrackedDiff?.originalContent).toBe('');
+      expect(untrackedDiff?.modifiedContent).toBe('export const version = 1;\n');
+      expect(untrackedDiff?.isBinary).toBe(false);
 
-    // 4. Stage single file & Stage All & Unstage All
-    expect(await useGitStore.getState().stage(opts, 'src/app.ts')).toBe(true);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'src/app.ts',
-      state: 'added',
-      staged: true,
-    });
+      // 4. Stage single file & Stage All & Unstage All
+      expect(await useGitStore.getState().stage(opts, 'src/app.ts')).toBe(true);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'src/app.ts',
+        state: 'added',
+        staged: true,
+      });
 
-    // 5. Query staged diff
-    const stagedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', true);
-    expect(stagedDiff?.staged).toBe(true);
-    expect(stagedDiff?.originalContent).toBe('');
-    expect(stagedDiff?.modifiedContent).toBe('export const version = 1;\n');
-    expect(stagedDiff?.diff).toContain('+export const version = 1;');
+      // 5. Query staged diff
+      const stagedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', true);
+      expect(stagedDiff?.staged).toBe(true);
+      expect(stagedDiff?.originalContent).toBe('');
+      expect(stagedDiff?.modifiedContent).toBe('export const version = 1;\n');
+      expect(stagedDiff?.diff).toContain('+export const version = 1;');
 
-    // Verify Stage All and Unstage All
-    expect(await useGitStore.getState().stageAll(opts)).toBe(true);
-    expect(useGitStore.getState().files.every((f) => f.staged)).toBe(true);
-    expect(await useGitStore.getState().unstageAll(opts)).toBe(true);
-    expect(useGitStore.getState().files.every((f) => !f.staged)).toBe(true);
+      // Verify Stage All and Unstage All
+      expect(await useGitStore.getState().stageAll(opts)).toBe(true);
+      expect(useGitStore.getState().files.every((f) => f.staged)).toBe(true);
+      expect(await useGitStore.getState().unstageAll(opts)).toBe(true);
+      expect(useGitStore.getState().files.every((f) => !f.staged)).toBe(true);
 
-    // 6. Stage all and create initial commit
-    expect(await useGitStore.getState().stageAll(opts)).toBe(true);
-    const createdCommit = await useGitStore.getState().commit(opts, 'feat: initial workspace files');
-    expect(createdCommit?.message).toBe('feat: initial workspace files');
-    expect(useGitStore.getState().files).toHaveLength(0);
-    expect(useGitStore.getState().log).toHaveLength(1);
-    expect(useGitStore.getState().log[0].message).toBe('feat: initial workspace files');
+      // 6. Stage all and create initial commit
+      expect(await useGitStore.getState().stageAll(opts)).toBe(true);
+      const createdCommit = await useGitStore.getState().commit(opts, 'feat: initial workspace files');
+      expect(createdCommit?.message).toBe('feat: initial workspace files');
+      expect(useGitStore.getState().files).toHaveLength(0);
+      expect(useGitStore.getState().log).toHaveLength(1);
+      expect(useGitStore.getState().log[0].message).toBe('feat: initial workspace files');
 
-    // 7. Modify tracked file
-    writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 2;\n', 'utf8');
-    await useGitStore.getState().refresh(opts);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'src/app.ts',
-      state: 'modified',
-      staged: false,
-    });
+      // 7. Modify tracked file
+      writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 2;\n', 'utf8');
+      await useGitStore.getState().refresh(opts);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'src/app.ts',
+        state: 'modified',
+        staged: false,
+      });
 
-    // 8. Query unstaged diff with real original and modified content
-    const unstagedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
-    expect(unstagedDiff?.staged).toBe(false);
-    expect(unstagedDiff?.originalContent).toBe('export const version = 1;\n');
-    expect(unstagedDiff?.modifiedContent).toBe('export const version = 2;\n');
-    expect(unstagedDiff?.diff).toContain('-export const version = 1;');
-    expect(unstagedDiff?.diff).toContain('+export const version = 2;');
+      // 8. Query unstaged diff with real original and modified content
+      const unstagedDiff = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
+      expect(unstagedDiff?.staged).toBe(false);
+      expect(unstagedDiff?.originalContent).toBe('export const version = 1;\n');
+      expect(unstagedDiff?.modifiedContent).toBe('export const version = 2;\n');
+      expect(unstagedDiff?.diff).toContain('-export const version = 1;');
+      expect(unstagedDiff?.diff).toContain('+export const version = 2;');
 
-    // Stage modified file and modify again to verify staged vs unstaged separation
-    await useGitStore.getState().stage(opts, 'src/app.ts');
-    writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 3;\n', 'utf8');
-    const stagedV2 = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', true);
-    const unstagedV3 = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
-    expect(stagedV2?.originalContent).toBe('export const version = 1;\n');
-    expect(stagedV2?.modifiedContent).toBe('export const version = 2;\n');
-    expect(unstagedV3?.originalContent).toBe('export const version = 2;\n');
-    expect(unstagedV3?.modifiedContent).toBe('export const version = 3;\n');
+      // Stage modified file and modify again to verify staged vs unstaged separation
+      await useGitStore.getState().stage(opts, 'src/app.ts');
+      writeFileSync(join(repoDir, 'src', 'app.ts'), 'export const version = 3;\n', 'utf8');
+      const stagedV2 = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', true);
+      const unstagedV3 = await useGitStore.getState().fetchDiff(opts, 'src/app.ts', false);
+      expect(stagedV2?.originalContent).toBe('export const version = 1;\n');
+      expect(stagedV2?.modifiedContent).toBe('export const version = 2;\n');
+      expect(unstagedV3?.originalContent).toBe('export const version = 2;\n');
+      expect(unstagedV3?.modifiedContent).toBe('export const version = 3;\n');
 
-    // Binary file diff detection (real bytes containing NUL)
-    writeFileSync(join(repoDir, 'pixel.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
-    const binaryDiff = await useGitStore.getState().fetchDiff(opts, 'pixel.bin', false);
-    expect(binaryDiff?.isBinary).toBe(true);
-    expect(binaryDiff?.originalContent).toBe('');
-    expect(binaryDiff?.modifiedContent).toBe('');
+      // Binary file diff detection (real bytes containing NUL)
+      writeFileSync(join(repoDir, 'pixel.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
+      const binaryDiff = await useGitStore.getState().fetchDiff(opts, 'pixel.bin', false);
+      expect(binaryDiff?.isBinary).toBe(true);
+      expect(binaryDiff?.originalContent).toBe('');
+      expect(binaryDiff?.modifiedContent).toBe('');
 
-    // Deleted tracked file diff
-    unlinkSync(join(repoDir, 'notes.md'));
-    const deletedDiff = await useGitStore.getState().fetchDiff(opts, 'notes.md', false);
-    expect(deletedDiff?.originalContent).toBe('initial note\n');
-    expect(deletedDiff?.modifiedContent).toBe('');
+      // Deleted tracked file diff
+      unlinkSync(join(repoDir, 'notes.md'));
+      const deletedDiff = await useGitStore.getState().fetchDiff(opts, 'notes.md', false);
+      expect(deletedDiff?.originalContent).toBe('initial note\n');
+      expect(deletedDiff?.modifiedContent).toBe('');
 
-    // Non-existent file diff returns error & clears selectedDiff
-    const missingDiff = await useGitStore.getState().fetchDiff(opts, 'does-not-exist.ts', false);
-    expect(missingDiff).toBeNull();
-    expect(useGitStore.getState().error).toMatch(/not found/i);
+      // Non-existent file diff returns error & clears selectedDiff
+      const missingDiff = await useGitStore.getState().fetchDiff(opts, 'does-not-exist.ts', false);
+      expect(missingDiff).toBeNull();
+      expect(useGitStore.getState().error).toMatch(/not found/i);
 
-    // Oversized diff truncation guard
-    writeFileSync(join(repoDir, 'large.txt'), `${'a'.repeat(100)}\n`.repeat(800), 'utf8');
-    const largeDiff = await useGitStore.getState().fetchDiff(opts, 'large.txt', false);
-    expect(largeDiff?.truncated).toBe(true);
-    expect((largeDiff?.diff.length ?? 0)).toBeLessThanOrEqual(MAX_DIFF_CHARS);
+      // Oversized diff truncation guard
+      writeFileSync(join(repoDir, 'large.txt'), `${'a'.repeat(100)}\n`.repeat(800), 'utf8');
+      const largeDiff = await useGitStore.getState().fetchDiff(opts, 'large.txt', false);
+      expect(largeDiff?.truncated).toBe(true);
+      expect((largeDiff?.diff.length ?? 0)).toBeLessThanOrEqual(MAX_DIFF_CHARS);
 
-    // Commit pending changes cleanly before branching check
-    await useGitStore.getState().stageAll(opts);
-    await useGitStore.getState().commit(opts, 'chore: update app and fixtures');
+      // Commit pending changes cleanly before branching check
+      await useGitStore.getState().stageAll(opts);
+      await useGitStore.getState().commit(opts, 'chore: update app and fixtures');
 
-    // 9. Create branch
-    expect(await useGitStore.getState().createBranch(opts, 'feat/e2e-audit')).toBe(true);
-    expect(useGitStore.getState().branches).toContain('feat/e2e-audit');
+      // 9. Create branch
+      expect(await useGitStore.getState().createBranch(opts, 'feat/e2e-audit')).toBe(true);
+      expect(useGitStore.getState().branches).toContain('feat/e2e-audit');
 
-    // 10. Checkout branch
-    expect(await useGitStore.getState().checkout(opts, 'feat/e2e-audit')).toBe(true);
-    expect(useGitStore.getState().branch).toBe('feat/e2e-audit');
+      // 10. Checkout branch
+      expect(await useGitStore.getState().checkout(opts, 'feat/e2e-audit')).toBe(true);
+      expect(useGitStore.getState().branch).toBe('feat/e2e-audit');
 
-    // Checkout missing branch reports error cleanly
-    expect(await useGitStore.getState().checkout(opts, 'feat/missing-branch')).toBe(false);
-    expect(useGitStore.getState().error).toMatch(/does not exist/i);
+      // Checkout missing branch reports error cleanly
+      expect(await useGitStore.getState().checkout(opts, 'feat/missing-branch')).toBe(false);
+      expect(useGitStore.getState().error).toMatch(/does not exist/i);
 
-    // 11. Verify commit history through store
-    expect(await useGitStore.getState().refresh(opts)).toBe(true);
-    expect(useGitStore.getState().log.map((c) => c.message)).toEqual([
-      'chore: update app and fixtures',
-      'feat: initial workspace files',
-    ]);
-  });
+      // 11. Verify commit history through store
+      expect(await useGitStore.getState().refresh(opts)).toBe(true);
+      expect(useGitStore.getState().log.map((c) => c.message)).toEqual([
+        'chore: update app and fixtures',
+        'feat: initial workspace files',
+      ]);
+    },
+    15_000
+  );
 
-  it('strictly validates the 15-step user audit sequence against real Git and verifies disk state', async () => {
-    const workspacesRoot = mkdtempSync(join(tmpdir(), 'code-ide-15-steps-'));
-    tempDirs.push(workspacesRoot);
-    process.env.WORKSPACES_ROOT = workspacesRoot;
+  // Spawns ~15 sequential real git CLI processes; 15s bound prevents Windows CI process-spawn slowness flakes
+  it(
+    'strictly validates the 15-step user audit sequence against real Git and verifies disk state',
+    async () => {
+      const workspacesRoot = mkdtempSync(join(tmpdir(), 'code-ide-15-steps-'));
+      tempDirs.push(workspacesRoot);
+      process.env.WORKSPACES_ROOT = workspacesRoot;
 
-    const userId = 'auditor-15';
-    const workspaceId = 'checklist-repo';
-    const repoDir = join(workspacesRoot, userId, workspaceId);
-    mkdirSync(repoDir, { recursive: true });
+      const userId = 'auditor-15';
+      const workspaceId = 'checklist-repo';
+      const repoDir = join(workspacesRoot, userId, workspaceId);
+      mkdirSync(repoDir, { recursive: true });
 
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.email', 'auditor@code-ide.local'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.name', 'Auditor 15'], { cwd: repoDir });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'auditor@code-ide.local'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.name', 'Auditor 15'], { cwd: repoDir });
 
-    const token = signJwt({ sub: userId }, 3600);
-    const opts = { workspaceId, token };
-    wireFetchToRouteHandlers();
+      const token = signJwt({ sub: userId }, 3600);
+      const opts = { workspaceId, token };
+      wireFetchToRouteHandlers();
 
-    // 1. Abrir workspace
-    useGitStore.getState().setConnection(opts);
-    expect(useGitStore.getState().connection).toEqual(opts);
+      // 1. Abrir workspace
+      useGitStore.getState().setConnection(opts);
+      expect(useGitStore.getState().connection).toEqual(opts);
 
-    // 2. Detectar repositório
-    expect(await useGitStore.getState().refresh(opts)).toBe(true);
-    expect(useGitStore.getState().isRepository).toBe(true);
+      // 2. Detectar repositório
+      expect(await useGitStore.getState().refresh(opts)).toBe(true);
+      expect(useGitStore.getState().isRepository).toBe(true);
 
-    // 3. Consultar branch atual
-    expect(useGitStore.getState().branch).toBe('main');
+      // 3. Consultar branch atual
+      expect(useGitStore.getState().branch).toBe('main');
 
-    // 4. Criar arquivo pelo filesystem
-    writeFileSync(join(repoDir, 'hello.txt'), 'line 1\n', 'utf8');
+      // 4. Criar arquivo pelo filesystem
+      writeFileSync(join(repoDir, 'hello.txt'), 'line 1\n', 'utf8');
 
-    // 5. Detectar arquivo untracked
-    await useGitStore.getState().refresh(opts);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'hello.txt',
-      state: 'untracked',
-      staged: false,
-    });
+      // 5. Detectar arquivo untracked
+      await useGitStore.getState().refresh(opts);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'hello.txt',
+        state: 'untracked',
+        staged: false,
+      });
 
-    // 6. Executar Stage
-    expect(await useGitStore.getState().stage(opts, 'hello.txt')).toBe(true);
+      // 6. Executar Stage
+      expect(await useGitStore.getState().stage(opts, 'hello.txt')).toBe(true);
 
-    // 7. Confirmar arquivo staged
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'hello.txt',
-      state: 'added',
-      staged: true,
-    });
+      // 7. Confirmar arquivo staged
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'hello.txt',
+        state: 'added',
+        staged: true,
+      });
 
-    // 8. Consultar diff
-    const stagedDiff = await useGitStore.getState().fetchDiff(opts, 'hello.txt', true);
-    expect(stagedDiff?.staged).toBe(true);
-    expect(stagedDiff?.diff).toContain('+line 1');
-    expect(stagedDiff?.originalContent).toBe('');
-    expect(stagedDiff?.modifiedContent).toBe('line 1\n');
+      // 8. Consultar diff
+      const stagedDiff = await useGitStore.getState().fetchDiff(opts, 'hello.txt', true);
+      expect(stagedDiff?.staged).toBe(true);
+      expect(stagedDiff?.diff).toContain('+line 1');
+      expect(stagedDiff?.originalContent).toBe('');
+      expect(stagedDiff?.modifiedContent).toBe('line 1\n');
 
-    // 9. Criar commit
-    const commit = await useGitStore.getState().commit(opts, 'feat: add hello.txt');
-    expect(commit).not.toBeNull();
-    expect(commit?.hash).toMatch(/^[0-9a-f]{7,40}$/);
+      // 9. Criar commit
+      const commit = await useGitStore.getState().commit(opts, 'feat: add hello.txt');
+      expect(commit).not.toBeNull();
+      expect(commit?.hash).toMatch(/^[0-9a-f]{7,40}$/);
 
-    // 10. Consultar histórico
-    expect(useGitStore.getState().log.length).toBeGreaterThanOrEqual(1);
-    expect(useGitStore.getState().log[0].message).toBe('feat: add hello.txt');
+      // 10. Consultar histórico
+      expect(useGitStore.getState().log.length).toBeGreaterThanOrEqual(1);
+      expect(useGitStore.getState().log[0].message).toBe('feat: add hello.txt');
 
-    // 11. Criar branch
-    expect(await useGitStore.getState().createBranch(opts, 'feat/fase-1.5-validation')).toBe(true);
-    expect(useGitStore.getState().branches).toContain('feat/fase-1.5-validation');
+      // 11. Criar branch
+      expect(await useGitStore.getState().createBranch(opts, 'feat/fase-1.5-validation')).toBe(true);
+      expect(useGitStore.getState().branches).toContain('feat/fase-1.5-validation');
 
-    // 12. Alternar branch
-    expect(await useGitStore.getState().checkout(opts, 'feat/fase-1.5-validation')).toBe(true);
-    expect(useGitStore.getState().branch).toBe('feat/fase-1.5-validation');
-    const realGitBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-      cwd: repoDir,
-    }).toString().trim();
-    expect(realGitBranch).toBe('feat/fase-1.5-validation');
+      // 12. Alternar branch
+      expect(await useGitStore.getState().checkout(opts, 'feat/fase-1.5-validation')).toBe(true);
+      expect(useGitStore.getState().branch).toBe('feat/fase-1.5-validation');
+      const realGitBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: repoDir,
+      }).toString().trim();
+      expect(realGitBranch).toBe('feat/fase-1.5-validation');
 
-    // 13. Criar nova alteração
-    writeFileSync(join(repoDir, 'hello.txt'), 'line 1\nline 2 (modified)\n', 'utf8');
-    await useGitStore.getState().refresh(opts);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'hello.txt',
-      state: 'modified',
-      staged: false,
-    });
+      // 13. Criar nova alteração
+      writeFileSync(join(repoDir, 'hello.txt'), 'line 1\nline 2 (modified)\n', 'utf8');
+      await useGitStore.getState().refresh(opts);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'hello.txt',
+        state: 'modified',
+        staged: false,
+      });
 
-    // Stage it first, then unstage
-    expect(await useGitStore.getState().stage(opts, 'hello.txt')).toBe(true);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'hello.txt',
-      state: 'modified',
-      staged: true,
-    });
+      // Stage it first, then unstage
+      expect(await useGitStore.getState().stage(opts, 'hello.txt')).toBe(true);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'hello.txt',
+        state: 'modified',
+        staged: true,
+      });
 
-    // 14. Executar Unstage
-    expect(await useGitStore.getState().unstage(opts, 'hello.txt')).toBe(true);
+      // 14. Executar Unstage
+      expect(await useGitStore.getState().unstage(opts, 'hello.txt')).toBe(true);
 
-    // 15. Confirmar status final
-    await useGitStore.getState().refresh(opts);
-    expect(useGitStore.getState().files).toContainEqual({
-      path: 'hello.txt',
-      state: 'modified',
-      staged: false,
-    });
+      // 15. Confirmar status final
+      await useGitStore.getState().refresh(opts);
+      expect(useGitStore.getState().files).toContainEqual({
+        path: 'hello.txt',
+        state: 'modified',
+        staged: false,
+      });
 
-    // Verify real git CLI matches
-    const porcelain = execFileSync('git', ['status', '--porcelain'], { cwd: repoDir }).toString();
-    expect(porcelain.trim()).toBe('M hello.txt');
-  });
+      // Verify real git CLI matches
+      const porcelain = execFileSync('git', ['status', '--porcelain'], { cwd: repoDir }).toString();
+      expect(porcelain.trim()).toBe('M hello.txt');
+    },
+    15_000
+  );
 });

@@ -160,6 +160,17 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         }));
       }
     }
+    if (type === 'file' && typeof window !== 'undefined') {
+      import('./workspace.store')
+        .then(({ useWorkspaceStore }) => {
+          const ws = useWorkspaceStore.getState();
+          if (ws.activeWorkspaceId) {
+            return ws.saveCloudFile(path, initialContent);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
     return newNode;
   },
 
@@ -219,6 +230,17 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       }
       set({ nodes: updatedNodes, selectedPath: newPath });
     }
+    if (typeof window !== 'undefined') {
+      import('./workspace.store')
+        .then(({ useWorkspaceStore }) => {
+          const ws = useWorkspaceStore.getState();
+          if (ws.activeWorkspaceId) {
+            return ws.renameCloudFile(oldPath, newPath);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
     return newPath;
   },
 
@@ -249,6 +271,18 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
           selectedPath: s.selectedPath === path ? null : s.selectedPath,
         }));
       }
+    }
+
+    if (typeof window !== 'undefined') {
+      import('./workspace.store')
+        .then(({ useWorkspaceStore }) => {
+          const ws = useWorkspaceStore.getState();
+          if (ws.activeWorkspaceId) {
+            return ws.deleteCloudFile(path);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
     }
   },
 
@@ -349,6 +383,18 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       snapshotContent: content,
     };
     await dbAddTimelineEntry(timelineEntry).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      import('./workspace.store')
+        .then(({ useWorkspaceStore }) => {
+          const ws = useWorkspaceStore.getState();
+          if (ws.activeWorkspaceId) {
+            return ws.saveCloudFile(path, content);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
 
     set((s) => ({
       nodes: s.nodes.map((n) => (n.path === path ? updated : n)),

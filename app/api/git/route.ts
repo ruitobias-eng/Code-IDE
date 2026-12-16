@@ -19,14 +19,15 @@ function jsonResponse(body: unknown, status = 200) {
 
 function getAuthorizedGitContext(
   req: NextRequest,
-  workspaceId: string | null
+  workspaceId: string | null,
+  requiredRole: 'viewer' | 'editor' = 'editor'
 ): { git: GitManager; workspacePath: string } {
   const { userId } = authenticateRequest(req.headers.get('authorization'));
   const rate = checkRateLimit(`git:${userId}`, 300, 60_000);
   if (!rate.allowed) {
     throw new WorkspaceAuthError('Too many Git requests. Please wait a moment.', 429);
   }
-  const workspacePath = resolveAuthorizedWorkspacePath(userId, workspaceId);
+  const workspacePath = resolveAuthorizedWorkspacePath(userId, workspaceId, requiredRole);
   return { git: new GitManager(new NodeGitAdapter(workspacePath)), workspacePath };
 }
 
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
       ? Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LOG_LIMIT)
       : 20;
 
-    const ctx = getAuthorizedGitContext(req, workspaceId);
+    const ctx = getAuthorizedGitContext(req, workspaceId, 'viewer');
     workspacePath = ctx.workspacePath;
     const { git } = ctx;
 
@@ -111,9 +112,21 @@ export async function POST(req: NextRequest) {
     };
 
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : null;
-    const ctx = getAuthorizedGitContext(req, workspaceId);
+    const requiredRole = body.action === 'diff' ? 'viewer' : 'editor';
+    const ctx = getAuthorizedGitContext(req, workspaceId, requiredRole);
     workspacePath = ctx.workspacePath;
     const { git } = ctx;
+
+    if (body.action === 'init') {
+      await git.init();
+      return jsonResponse({
+        ok: true,
+        isRepository: true,
+        branch: await git.getCurrentBranch(),
+        branches: await git.listBranches(),
+        files: await git.refreshStatus(),
+      });
+    }
 
     const isRepo = await git.isRepository();
     if (!isRepo) {

@@ -4,13 +4,16 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Cloud,
   Download,
   GitBranch,
+  Users,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useFileSystemStore } from '@/stores/filesystem.store';
+import { useWorkspaceStore } from '@/stores/workspace.store';
 import { useEditorStore } from '@/stores/editor.store';
 import { useTerminalStore } from '@/stores/terminal.store';
 import { useAIStore } from '@/stores/ai.store';
@@ -30,6 +33,9 @@ export const StatusBar: React.FC = () => {
   const gitIsRepo = useGitStore((s) => s.isRepository);
   const gitBranch = useGitStore((s) => s.branch);
   const gitFiles = useGitStore((s) => s.files);
+  const activeCloudWorkspace = useWorkspaceStore((s) => s.activeWorkspace);
+  const activeUsage = useWorkspaceStore((s) => s.activeUsage);
+  const cloudPresence = useWorkspaceStore((s) => s.presence);
 
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -59,8 +65,41 @@ export const StatusBar: React.FC = () => {
           color: 'var(--ide-statusbar-text)',
         }}
       >
-        {/* Left: Git Branch + Problems */}
+        {/* Left: Workspace + Git Branch + Problems */}
         <div className="flex items-center gap-3 shrink-0">
+          {activeCloudWorkspace ? (
+            <button
+              type="button"
+              onClick={() => openModule('projectManager')}
+              className="flex items-center gap-1.5 hover:opacity-100 opacity-90 whitespace-nowrap text-sky-400"
+            >
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-semibold">{activeCloudWorkspace.name}</span>
+              <span className="text-[9px] uppercase px-1 rounded bg-sky-950 text-sky-300 border border-sky-800">
+                {activeCloudWorkspace.userRole}
+              </span>
+              {activeUsage && (
+                <span className="text-[10px] opacity-75">
+                  {(activeUsage.totalBytes / 1024 / 1024).toFixed(1)}MB
+                </span>
+              )}
+              {cloudPresence.length > 1 && (
+                <span className="text-[10px] text-emerald-400 flex items-center gap-0.5">
+                  <Users className="w-3 h-3" />
+                  {cloudPresence.length}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openModule('projectManager')}
+              className="flex items-center gap-1 hover:opacity-100 opacity-75 whitespace-nowrap"
+            >
+              <span>{activeProject?.name ?? 'Local'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => openModule('sourceControl')}

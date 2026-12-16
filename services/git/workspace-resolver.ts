@@ -2,6 +2,12 @@ import path from 'node:path';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { verifyJwt } from '@/lib/auth-utils';
 import { isSafeRepoPath, sanitizeGitRemoteUrl } from '@/services/git/GitManager';
+import { getWorkspaceManager } from '@/services/workspace/WorkspaceProvider';
+import {
+  WorkspaceCorruptedError,
+  WorkspaceError,
+  WorkspaceNotFoundError,
+} from '@/services/workspace/WorkspaceTypes';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -38,7 +44,11 @@ export function authenticateRequest(authHeader: string | null): { userId: string
   return { userId: payload.sub };
 }
 
-export function resolveAuthorizedWorkspacePath(userId: string, workspaceId: string | null): string {
+export function resolveAuthorizedWorkspacePath(
+  userId: string,
+  workspaceId: string | null,
+  requiredRole: 'viewer' | 'editor' = 'editor'
+): string {
   if (!userId || !SAFE_ID_REGEX.test(userId)) {
     throw new WorkspaceAuthError('Invalid user identity.', 401);
   }
@@ -46,6 +56,55 @@ export function resolveAuthorizedWorkspacePath(userId: string, workspaceId: stri
     throw new WorkspaceAuthError('Invalid workspaceId.', 400);
   }
 
+  // 1. Check Cloud Workspace Manager (FASE 1.6 multi-tenant RBAC)
+  let cloudNotFound = false;
+  try {
+    const manager = getWorkspaceManager();
+    const physicalRoot = manager.getPhysicalRoot(userId, workspaceId, requiredRole);
+
+    // Verify no symlink exists along storage container or leaf directory under manager.rootDir
+    const realManagerRoot = realpathSync(manager.rootDir);
+    const relativeToManager = path.relative(path.resolve(manager.rootDir), physicalRoot);
+    const segments = relativeToManager.split(path.sep).filter(Boolean);
+    let walk = realManagerRoot;
+    for (const seg of segments) {
+      walk = path.join(walk, seg);
+      if (!existsSync(walk)) {
+        throw new WorkspaceAuthError('Workspace storage directory not found.', 404);
+      }
+      const st = lstatSync(walk);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new WorkspaceAuthError('Forbidden workspace path.', 403);
+      }
+    }
+
+    const realPhysicalRoot = realpathSync(walk);
+    if (!isStrictlyInside(realManagerRoot, realPhysicalRoot)) {
+      throw new WorkspaceAuthError('Forbidden workspace path.', 403);
+    }
+    return realPhysicalRoot;
+  } catch (err) {
+    if (err instanceof WorkspaceAuthError) {
+      throw err;
+    }
+    if (err instanceof WorkspaceNotFoundError) {
+      cloudNotFound = true;
+    } else if (err instanceof WorkspaceCorruptedError) {
+      // Never leak workspaceId or internal paths when workspace metadata is corrupted
+      throw new WorkspaceAuthError('Workspace metadata integrity error.', 500);
+    } else if (err instanceof WorkspaceError) {
+      throw new WorkspaceAuthError(err.message, err.statusCode);
+    } else {
+      // Never fall back to legacy path on unexpected infrastructure / FS / runtime errors
+      throw new WorkspaceAuthError('Internal error while resolving workspace.', 500);
+    }
+  }
+
+  if (!cloudNotFound) {
+    throw new WorkspaceAuthError('Workspace not found.', 404);
+  }
+
+  // 2. Fallback to tenant directory layout (FASE 1.5 compatibility)
   const root = getWorkspacesRoot();
   if (!existsSync(root)) {
     throw new WorkspaceAuthError('Workspace not found.', 404);

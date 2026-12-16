@@ -36,6 +36,24 @@
 - **Instant Code Sharing (`/api/share`):** Generate shareable links for any snippet using Upstash Redis (with in-memory fallback for local development).
 - **Authentication & Rate Limiting (`/api/auth/register`):** JWT signing, Have I Been Pwned password breach checks, and sliding-window rate limiting.
 
+### Cloud Workspaces & Collaboration Foundation (`/api/workspaces`)
+- **Multi-Tenant Workspace Engine (`services/workspace/`):** Server-side workspace provisioning, lifecycle management, RBAC (`owner` = admin/rename/delete/restore/collaborators/audit; `editor` = file mutations/locks/snapshots; `viewer` = read-only), storage/file-count/snapshot quotas, two-step idempotent deletion with tombstone audit preservation, and append-only JSONL audit logging.
+- **Vendor-Independent Storage Contract (`IWorkspaceStorageProvider`):** Defines `read`, `write`, `rename`, `delete`, `list`, `stat`, `calculateUsage`, and snapshot versioning contracts. Ships with `LocalFileSystemStorageProvider` (in-process async mutex serialization, atomic temp-write + `renameSync`, and post-`realpathSync` symlink/traversal confinement under `WORKSPACES_ROOT`).
+- **Concurrency & Collaboration Contracts:** Uses SHA-256 revision-based Optimistic Concurrency Control (`expectedRevision`), TTL-based explicit file locks (`/api/workspaces/[id]/locks`), and heartbeat presence polling (`/api/workspaces/[id]/presence`).
+- **Audit Integrity (`skip-and-report`):** Audit write I/O failures throw `AUDIT_WRITE_FAILED` instead of failing silently. Corrupted/truncated JSONL lines are skipped during reads while counting and exposing `corruptedLines` / `corruptedLineNumbers` in diagnostics. Audit trails remain readable by the `owner` even after workspace deletion.
+- **Infrastructure & Operational Limitations (Important):**
+  - *Storage Persistence:* `LocalFileSystemStorageProvider` provides strong POSIX consistency on a persistent volume or single-node host, but local disk is **ephemeral** on stateless serverless runtimes unless `WORKSPACES_ROOT` is mounted to persistent shared storage (e.g. AWS EFS / PersistentVolumeClaim) or paired with an Object Storage adapter (S3/GCS).
+  - *Single-Instance Concurrency & TOCTOU:* The storage write mutex serializes OCC revision checks, quota calculations, and atomic `renameSync` **within one Node.js process**. There is **no cross-process `flock`** or distributed lock across multiple server instances/containers; cross-process concurrent writes remain subject to filesystem TOCTOU races.
+  - *In-Memory Locks & Presence:* File locks (`Map`) and presence heartbeats (`Map`) live in memory on a single instance; server restarts clear active locks, and separate instances do not observe each other's locks.
+  - *Snapshot Quota Policy:* Snapshots enforce dedicated quota limits (`maxSnapshots: 20`, `maxSnapshotBytes: 100 MB` by default) checked under the workspace lock so repeated snapshots cannot exhaust host disk while keeping working-tree edits independent.
+  - *Tombstone & Anti-Resurrection Recovery:* Deleting a workspace replaces both `<id>.json.bak` (first) and `<id>.json` (second) via temp-file + atomic `renameSync` with a minimal `WorkspaceTombstone` (`id`, `ownerId`, `confirmationNameHash`, `status: 'deleted'`, `deletedAt`, `deletedBy`, `version`), stripping `description`, `framework`, `quota`, `tags`, and collaborator PII. Recovery matrix (`primary` x `backup` -> result):
+    - `primary: active` + `backup: deleted` (crash mid-delete) -> returns `deleted` tombstone & heals primary forward.
+    - `primary: deleted` + `backup: active/missing/corrupt` -> returns `deleted` tombstone & overwrites backup (never exposes collaborators).
+    - `primary: missing/corrupt` + `backup: deleted` -> restores `deleted` tombstone (never calls `saveMetadata`).
+    - `primary: missing/corrupt` + `backup: active` + `workspace.delete` audit evidence -> throws `WorkspaceCorruptedError` (blocks resurrection).
+    - `primary: missing/corrupt` + `backup: active` (no delete evidence) -> restores `active` backup normally.
+  - *Realtime Sync:* Simultaneous character-by-character CRDT/OT editing and stateful WebSocket servers are **not** active in this phase. Concurrent overwrites are prevented server-side via `expectedRevision` (`409 Conflict`) and explicit file locks (`423 Locked`).
+
 ---
 
 ## Quick Start
