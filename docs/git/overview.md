@@ -1,5 +1,7 @@
 # Módulo Git — Visão Geral e Arquitetura
 
+> 🌐 **Idioma / Language:** [English](../en/git/overview.md) · **Português (BR)** · [Español](../es/git/overview.md)
+
 Esta documentação descreve a arquitetura, os contratos, a segurança e as operações reais do módulo **Git** do **CODE IDE**, auditados diretamente sobre a base atual (`5ccbc06e27de2d441d3cd8dc014d8c13feaa084e`).
 
 > **Escopo real:** O módulo implementa operações locais de repositório Git executadas no servidor dentro do diretório físico do workspace autorizado (`NodeGitAdapter` sobre o binário `git`). Operações remotas (`push`, `pull`, `fetch`) e avançadas (`stash`, `merge`, `rebase`, `reset` de histórico) estão marcadas como **`Planejado / Não implementado`**.

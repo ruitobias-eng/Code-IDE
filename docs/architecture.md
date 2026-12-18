@@ -1,5 +1,7 @@
 # Arquitetura do Projeto — CODE IDE
 
+> 🌐 **Idioma / Language:** [English](en/architecture.md) · **Português (BR)** · [Español](es/architecture.md)
+
 O **CODE IDE** é construído em **Next.js 15 (App Router)**, **React 19**, **TypeScript 5.9**, **Tailwind CSS 4** e **Zustand 5**, combinando execução local no navegador (IndexedDB + WebContainers) com serviços de backend em API Routes (`/api/*`).
 
 ![CODE IDE Project Structure](../public/assets/project-structure.jpg)

@@ -1,5 +1,7 @@
 # Catálogo de Erros — Módulo Git
 
+> 🌐 **Idioma / Language:** [English](../en/git/errors.md) · **Português (BR)** · [Español](../es/git/errors.md)
+
 Tabela consolidada com os erros reais emitidos por `app/api/git/route.ts`, `services/git/workspace-resolver.ts`, `services/git/GitManager.ts`, `services/git/NodeGitAdapter.ts` e `stores/git.store.ts`.
 
 ---

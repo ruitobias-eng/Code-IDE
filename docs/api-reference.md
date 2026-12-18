@@ -1,5 +1,7 @@
 # Referência de APIs — CODE IDE
 
+> 🌐 **Idioma / Language:** [English](en/api-reference.md) · **Português (BR)** · [Español](es/api-reference.md)
+
 Esta página resume todos os endpoints REST implementados em `app/api/`. Para o contrato detalhado do módulo Git (`/api/git`), consulte [docs/git/api.md](git/api.md).
 
 ---

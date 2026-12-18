@@ -1,5 +1,7 @@
 # Autenticação, Permissões e Segurança do Módulo Git
 
+> 🌐 **Idioma / Language:** [English](../en/git/auth.md) · **Português (BR)** · [Español](../es/git/auth.md)
+
 Este documento detalha o modelo real de autenticação, autorização (RBAC), rate limiting e confinamento de sistema de arquivos aplicado a `/api/git`.
 
 ---

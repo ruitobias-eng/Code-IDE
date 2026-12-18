@@ -1,5 +1,7 @@
 # Guia do Estudante — CODE IDE
 
+> 🌐 **Idioma / Language:** [English](en/student-guide.md) · **Português (BR)** · [Español](es/student-guide.md)
+
 O **CODE IDE** permite aprender programação, testar algoritmos e desenvolver projetos web diretamente no navegador, gratuitamente e sob a [Licença MIT](../LICENSE).
 
 ---

@@ -1,5 +1,7 @@
 # Guia para Professores e Mentores — CODE IDE
 
+> 🌐 **Idioma / Language:** [English](en/educator-guide.md) · **Português (BR)** · [Español](es/educator-guide.md)
+
 Este guia orienta docentes, tutores de bootcamps, monitores e coordenadores de laboratório sobre como utilizar o **CODE IDE** com turmas e grupos de estudo de forma gratuita e transparente.
 
 ---

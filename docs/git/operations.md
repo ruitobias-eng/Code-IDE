@@ -1,5 +1,7 @@
 # Operações Git — Implementadas vs. Planejadas
 
+> 🌐 **Idioma / Language:** [English](../en/git/operations.md) · **Português (BR)** · [Español](../es/git/operations.md)
+
 Este documento lista exclusivamente o comportamento real verificado em `features/source-control/SourceControlPanel.tsx`, `stores/git.store.ts`, `app/api/git/route.ts`, `services/git/GitManager.ts` e `services/git/NodeGitAdapter.ts`.
 
 ---

@@ -1,5 +1,7 @@
 # Contributing to CODE IDE
 
+> 🌐 **Language / Idioma:** **English** · [Português (BR)](CONTRIBUTING.pt-BR.md) · [Español](CONTRIBUTING.es.md)
+
 Thank you for helping make **CODE IDE** better for students, educators, and developers! Whether this is your first open-source pull request or you are contributing core features, this guide explains how the repository is organized and how to test changes locally.
 
 ---

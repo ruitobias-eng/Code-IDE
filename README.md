@@ -8,6 +8,8 @@
 ![WebContainers](https://img.shields.io/badge/WebContainers-Integrated-1389FD?style=flat-square)
 ![PWA](https://img.shields.io/badge/PWA-Installable-5A0FC8?style=flat-square)
 
+> 🌐 **Language / Idioma:** **English** · [Português (BR)](README.pt-BR.md) · [Español](README.es.md)
+
 **CODE IDE** is an open-source, browser-based Integrated Development Environment (IDE) built with Next.js, Monaco Editor, WebContainers, and AI assistance. Designed for speed, modularity, and accessibility, it brings a desktop-class coding experience directly to the browser — installable as a **Progressive Web App (PWA)**.
 
 ![CODE IDE Workspace](public/assets/code-ide-preview.jpg)
@@ -67,12 +69,12 @@
 
 CODE IDE is free and open-source for students, teachers, study groups, and self-learners:
 
-- **[Documentation Index](docs/README.md):** Full hub of guides and technical references.
-- **[Student Guide](docs/student-guide.md):** Zero-setup coding in the browser, Monaco Editor, 20+ languages, WebContainers, sharing snippets (`/?share=...`), Git basics, and responsible AI learning.
-- **[Educator & Mentor Guide](docs/educator-guide.md):** Classroom workflows, exercise distribution, Cloud Workspaces RBAC/quotas, self-hosting requirements, and operational caveats.
-- **[Project Architecture](docs/architecture.md):** Docking system, 9 Zustand stores, domain services, COOP/COEP security headers, PWA support, and test suites.
-- **[API Reference](docs/api-reference.md):** REST endpoints for `/api/execute`, `/api/share`, `/api/auth/register`, `/api/ai/*`, and `/api/workspaces/*`.
-- **[Git Module Documentation](docs/git/overview.md):** Audited Git architecture, operations matrix, RBAC/security, errors, and `/api/git` contracts.
+- **[Documentation Index](docs/en/README.md):** Full hub of guides and technical references.
+- **[Student Guide](docs/en/student-guide.md):** Zero-setup coding in the browser, Monaco Editor, 20+ languages, WebContainers, sharing snippets (`/?share=...`), Git basics, and responsible AI learning.
+- **[Educator & Mentor Guide](docs/en/educator-guide.md):** Classroom workflows, exercise distribution, Cloud Workspaces RBAC/quotas, self-hosting requirements, and operational caveats.
+- **[Project Architecture](docs/en/architecture.md):** Docking system, 9 Zustand stores, domain services, COOP/COEP security headers, PWA support, and test suites.
+- **[API Reference](docs/en/api-reference.md):** REST endpoints for `/api/execute`, `/api/share`, `/api/auth/register`, `/api/ai/*`, and `/api/workspaces/*`.
+- **[Git Module Documentation](docs/en/git/overview.md):** Audited Git architecture, operations matrix, RBAC/security, errors, and `/api/git` contracts.
 
 ---
 

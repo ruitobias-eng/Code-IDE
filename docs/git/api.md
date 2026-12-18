@@ -1,5 +1,7 @@
 # API REST Git (`/api/git`)
 
+> 🌐 **Idioma / Language:** [English](../en/git/api.md) · **Português (BR)** · [Español](../es/git/api.md)
+
 Contrato real implementado em `app/api/git/route.ts` e consumido por `services/git/git-client.ts`.
 
 Todas as respostas incluem o header `Cache-Control: no-store` e exigem `Authorization: Bearer <jwt>`.
