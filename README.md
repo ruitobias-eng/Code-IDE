@@ -57,6 +57,12 @@
 
 ---
 
+## Project Structure
+
+![CODE IDE Project Structure](public/assets/project-structure.jpg)
+
+---
+
 ## Quick Start
 
 ### 1. Clone & Install
