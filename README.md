@@ -63,12 +63,25 @@
 
 ---
 
+## Documentation (Students, Educators & Contributors)
+
+CODE IDE is free and open-source for students, teachers, study groups, and self-learners:
+
+- **[Documentation Index](docs/README.md):** Full hub of guides and technical references.
+- **[Student Guide](docs/student-guide.md):** Zero-setup coding in the browser, Monaco Editor, 20+ languages, WebContainers, sharing snippets (`/?share=...`), Git basics, and responsible AI learning.
+- **[Educator & Mentor Guide](docs/educator-guide.md):** Classroom workflows, exercise distribution, Cloud Workspaces RBAC/quotas, self-hosting requirements, and operational caveats.
+- **[Project Architecture](docs/architecture.md):** Docking system, 9 Zustand stores, domain services, COOP/COEP security headers, PWA support, and test suites.
+- **[API Reference](docs/api-reference.md):** REST endpoints for `/api/execute`, `/api/share`, `/api/auth/register`, `/api/ai/*`, and `/api/workspaces/*`.
+- **[Git Module Documentation](docs/git/overview.md):** Audited Git architecture, operations matrix, RBAC/security, errors, and `/api/git` contracts.
+
+---
+
 ## Quick Start
 
 ### 1. Clone & Install
 ```bash
-git clone https://github.com/your-org/code-ide.git
-cd code-ide
+git clone https://github.com/ruitobias-eng/Code-IDE.git
+cd Code-IDE
 npm install
 ```
 
@@ -94,15 +107,15 @@ npm run test:e2e  # End-to-end tests (Playwright)
 
 ## Contributing
 
-Contributions are welcome! Whether it's fixing a bug, adding a new language runtime, improving accessibility, or refining the UI:
+Contributions are welcome — including first-time contributions from students! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup details and guidelines:
 
 1. Fork the repository and create a feature branch (`git checkout -b feat/amazing-feature`).
 2. Commit your changes with clear messages.
-3. Run `npm test` and `npm run lint` to ensure everything passes.
+3. Run `npm test`, `npm run lint`, and `npm run build` to ensure everything passes.
 4. Open a Pull Request describing your changes.
 
 ---
 
 ## License
 
-This project is open-source and available under the [MIT License](LICENSE).
+This project is open-source and free for students, educators, and developers under the [MIT License](LICENSE).
