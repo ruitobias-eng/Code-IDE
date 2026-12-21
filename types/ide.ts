@@ -137,7 +137,17 @@ export type AIMode =
   | 'TEST'
   | 'DOCUMENT';
 
-export type AIProviderId = 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'lmstudio';
+export type AIProviderId =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'nvidia'
+  | 'groq'
+  | 'kilo'
+  | 'custom'
+  | 'ollama'
+  | 'lmstudio';
 
 export interface AIModelConfig {
   id: string;

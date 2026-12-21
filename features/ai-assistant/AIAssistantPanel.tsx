@@ -4,14 +4,29 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   FileDiff,
+  KeyRound,
   Loader2,
+  RotateCcw,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
-import { estimateTokens, useAIStore } from '@/stores/ai.store';
+import { buildBYOKHeaders, estimateTokens, useAIStore } from '@/stores/ai.store';
+import {
+  AI_PROVIDER_PRESETS,
+  type AIProviderPresetId,
+  getPresetById,
+  isLocalhostUrl,
+  resolveEffectiveBaseUrl,
+  resolveEffectiveModel,
+} from '@/lib/ai/presets';
+import { callOpenAICompat } from '@/services/ai/openaiCompatProvider';
 import { useFileSystemStore } from '@/stores/filesystem.store';
 import { useEditorStore } from '@/stores/editor.store';
 import { useTerminalStore } from '@/stores/terminal.store';
@@ -47,12 +62,22 @@ export const AIAssistantPanel: React.FC = () => {
     totalSessionInputTokens,
     totalSessionOutputTokens,
     totalSessionCostUsd,
+    selectedPreset,
+    customBaseUrl,
+    userApiKey,
+    selectedModel: configuredModel,
     setSelectedModel,
     setMode,
     addMessage,
     setGenerating,
     clearMessages,
     recordTokenUsage,
+    setSelectedPreset,
+    setCustomBaseUrl,
+    setUserApiKey,
+    setCustomModel,
+    clearUserApiKey,
+    resetBYOKConfig,
   } = useAIStore();
 
   const { nodes } = useFileSystemStore();
@@ -64,9 +89,27 @@ export const AIAssistantPanel: React.FC = () => {
   const [attachedMentions, setAttachedMentions] = useState<string[]>([]);
   const [liveSteps, setLiveSteps] = useState<AgentActivityStep[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showConfig, setShowConfig] = useState(false);
+  const [revealKey, setRevealKey] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  const activePreset = getPresetById(selectedPreset);
+  const effectiveModelName = resolveEffectiveModel(selectedPreset, configuredModel);
+  const effectiveCustomBaseUrl = resolveEffectiveBaseUrl(selectedPreset, customBaseUrl);
+  const isDirectLocalPreset =
+    selectedPreset === 'custom' && isLocalhostUrl(effectiveCustomBaseUrl);
   const selectedModel = models.find((m) => m.id === selectedModelId) ?? models[0];
+  const isLegacyLocalConnector =
+    selectedModel.provider === 'ollama' || selectedModel.provider === 'lmstudio';
+  const activeRouteLabel = isLegacyLocalConnector
+    ? selectedModel.displayName
+    : userApiKey.trim()
+      ? `${activePreset.label} · BYOK`
+      : selectedPreset === 'kilo'
+        ? 'Kilo Gateway · Keyless'
+        : isDirectLocalPreset
+          ? 'Custom · Local'
+          : `${activePreset.label} · Auto`;
 
   const availableFiles = useMemo(
     () => nodes.filter((n) => n.type === 'file').map((n) => n.path),
@@ -108,8 +151,9 @@ export const AIAssistantPanel: React.FC = () => {
 
   const previewContext = buildAuthorizedContext();
   const estimatedInputTokens = estimateTokens(`${previewContext}\n${input}`);
+  const isGeminiRoute = !isLegacyLocalConnector && selectedPreset === 'gemini';
   const estimatedCost =
-    selectedModel.inputCostPer1M !== undefined
+    isGeminiRoute && selectedModel.inputCostPer1M !== undefined
       ? (estimatedInputTokens / 1_000_000) * selectedModel.inputCostPer1M
       : 0;
 
@@ -156,8 +200,46 @@ export const AIAssistantPanel: React.FC = () => {
       let totalOut = 0;
       let usageSource: 'estimated' | 'provider' = 'estimated';
 
-      if (selectedModel.provider === 'gemini' && TOOL_ENABLED_MODES.has(mode)) {
-        // Multi-turn Gemini Function Calling loop
+      const byokHeaders = buildBYOKHeaders({
+        selectedPreset,
+        customBaseUrl,
+        userApiKey,
+        selectedModel: configuredModel,
+      });
+
+      if (!isLegacyLocalConnector && isDirectLocalPreset) {
+        stepsProgress.push({
+          id: 's-local-custom',
+          label: `Querying local endpoint (${effectiveModelName})`,
+          status: 'running',
+        });
+        setLiveSteps([...stepsProgress]);
+
+        const completion = await callOpenAICompat({
+          baseUrl: effectiveCustomBaseUrl,
+          apiKey: userApiKey || undefined,
+          model: effectiveModelName,
+          signal: controller.signal,
+          messages: [
+            { role: 'system', content: `You are CODE IDE assistant in ${mode} mode.\n${contextText}` },
+            { role: 'user', content: prompt },
+          ],
+        });
+        responseText = completion.text;
+        if (completion.usage) {
+          totalIn = completion.usage.inputTokens;
+          totalOut = completion.usage.outputTokens;
+          usageSource = 'provider';
+        } else {
+          totalIn = estimatedInputTokens;
+          totalOut = estimateTokens(responseText);
+        }
+        stepsProgress[stepsProgress.length - 1] = {
+          ...stepsProgress[stepsProgress.length - 1],
+          status: 'completed',
+        };
+      } else if (!isLegacyLocalConnector && TOOL_ENABLED_MODES.has(mode)) {
+        // Multi-turn hybrid Function Calling loop (Gemini + OpenAI-compat providers)
         const initialUserText = contextText
           ? `Authorized Context:\n${contextText}\n\nTask:\n${prompt}`
           : prompt;
@@ -170,17 +252,20 @@ export const AIAssistantPanel: React.FC = () => {
           const stepId = `turn-${turn}`;
           stepsProgress.push({
             id: stepId,
-            label: `Step ${turn + 1}: Consulting ${selectedModel.displayName}`,
+            label: `Step ${turn + 1}: Consulting ${activePreset.label} (${effectiveModelName})`,
             status: 'running',
           });
           setLiveSteps([...stepsProgress]);
 
           const res = await fetch('/api/ai/agent', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...byokHeaders,
+            },
             signal: controller.signal,
             body: JSON.stringify({
-              model: selectedModel.name,
+              model: effectiveModelName,
               mode,
               contents: conversation,
               permissions: agentPermissions,
@@ -201,7 +286,15 @@ export const AIAssistantPanel: React.FC = () => {
 
           const runningIdx = stepsProgress.findIndex((s) => s.id === stepId);
           if (runningIdx !== -1) {
-            stepsProgress[runningIdx] = { ...stepsProgress[runningIdx], status: 'completed' };
+            const fallbackSuffix =
+              Array.isArray(data.fallbackAttempts) && data.fallbackAttempts.length > 0
+                ? ` · fallback → ${data.provider}`
+                : '';
+            stepsProgress[runningIdx] = {
+              ...stepsProgress[runningIdx],
+              label: `Step ${turn + 1}: ${data.provider ?? activePreset.id} (${data.model ?? effectiveModelName})${fallbackSuffix}`,
+              status: 'completed',
+            };
           }
 
           if (data.status === 'tool_calls' && Array.isArray(data.functionCalls) && data.modelContent) {
@@ -269,21 +362,24 @@ export const AIAssistantPanel: React.FC = () => {
             ? `Prepared Inline Diff for ${proposedEdit.filePath}. Review and choose Keep or Undo in the editor.`
             : 'Agent execution finished.';
         }
-      } else if (selectedModel.provider === 'gemini') {
+      } else if (!isLegacyLocalConnector) {
         stepsProgress.push({
           id: 's-query',
-          label: `Querying ${selectedModel.displayName}`,
+          label: `Querying ${activePreset.label} (${effectiveModelName})`,
           status: 'running',
         });
         setLiveSteps([...stepsProgress]);
 
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...byokHeaders,
+          },
           signal: controller.signal,
           body: JSON.stringify({
             prompt,
-            model: selectedModel.name,
+            model: effectiveModelName,
             mode,
             context: contextText,
             activeFilePath: activeTabPath ?? '',
@@ -303,8 +399,13 @@ export const AIAssistantPanel: React.FC = () => {
           totalIn = estimatedInputTokens;
           totalOut = estimateTokens(responseText);
         }
+        const fallbackSuffix =
+          Array.isArray(data.fallbackAttempts) && data.fallbackAttempts.length > 0
+            ? ` · fallback → ${data.provider}`
+            : '';
         stepsProgress[stepsProgress.length - 1] = {
           ...stepsProgress[stepsProgress.length - 1],
+          label: `${data.provider ?? activePreset.id} (${data.model ?? effectiveModelName})${fallbackSuffix}`,
           status: 'completed',
         };
       } else if (selectedModel.provider === 'ollama') {
@@ -423,11 +524,25 @@ export const AIAssistantPanel: React.FC = () => {
           </select>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span className="font-mono-tabular text-[10px] opacity-65">
             {(totalSessionInputTokens + totalSessionOutputTokens).toLocaleString()} tok
             {totalSessionCostUsd > 0 ? ` · $${totalSessionCostUsd.toFixed(4)}` : ''}
           </span>
+          <button
+            type="button"
+            title="Configuração de Provedor / BYOK"
+            aria-label="Configuração de Provedor e BYOK"
+            aria-expanded={showConfig}
+            onClick={() => setShowConfig((v) => !v)}
+            className={`p-1 transition-colors hover:bg-[var(--ide-hover)] ${
+              showConfig || userApiKey.trim()
+                ? 'text-[var(--ide-accent)] opacity-100'
+                : 'opacity-65 hover:opacity-100'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             title="Clear conversation"
@@ -437,6 +552,193 @@ export const AIAssistantPanel: React.FC = () => {
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
+
+      {/* Hybrid BYOK / Provider Settings Drawer */}
+      {showConfig && (
+        <div
+          className="p-2.5 border-b space-y-2 shrink-0"
+          style={{
+            borderColor: 'var(--ide-border)',
+            backgroundColor: 'var(--ide-elevated)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+              <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+              Provedor & BYOK
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="Restaurar padrão"
+                onClick={resetBYOKConfig}
+                className="p-0.5 opacity-65 hover:opacity-100"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                title="Fechar configurações"
+                onClick={() => setShowConfig(false)}
+                className="p-0.5 opacity-65 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="ai-preset-select" className="block text-[10px] opacity-70">
+              Provedor / Preset
+            </label>
+            <select
+              id="ai-preset-select"
+              value={selectedPreset}
+              onChange={(e) => setSelectedPreset(e.target.value as AIProviderPresetId)}
+              className="w-full px-2 py-1 border text-[11px] outline-none"
+              style={{
+                backgroundColor: 'var(--ide-input)',
+                borderColor: 'var(--ide-border)',
+                color: 'var(--ide-text)',
+              }}
+            >
+              {AI_PROVIDER_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[10px] opacity-60 leading-snug">{activePreset.description}</p>
+          </div>
+
+          {activePreset.editableBaseUrl && (
+            <div className="space-y-1">
+              <label htmlFor="ai-base-url" className="block text-[10px] opacity-70">
+                Base URL (OpenAI-compatible)
+              </label>
+              <input
+                id="ai-base-url"
+                type="url"
+                value={customBaseUrl}
+                onChange={(e) => setCustomBaseUrl(e.target.value)}
+                placeholder={activePreset.baseUrl}
+                className="w-full px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+                style={{
+                  backgroundColor: 'var(--ide-input)',
+                  borderColor: 'var(--ide-border)',
+                  color: 'var(--ide-text)',
+                }}
+              />
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label htmlFor="ai-model-id" className="block text-[10px] opacity-70">
+              Model ID
+            </label>
+            <input
+              id="ai-model-id"
+              list="ai-preset-models-list"
+              value={configuredModel}
+              onChange={(e) => setCustomModel(e.target.value)}
+              placeholder={activePreset.defaultModel}
+              className="w-full px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+              style={{
+                backgroundColor: 'var(--ide-input)',
+                borderColor: 'var(--ide-border)',
+                color: 'var(--ide-text)',
+              }}
+            />
+            <datalist id="ai-preset-models-list">
+              {activePreset.suggestedModels.map((modelId) => (
+                <option key={modelId} value={modelId} />
+              ))}
+            </datalist>
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {activePreset.suggestedModels.map((modelId) => (
+                <button
+                  key={modelId}
+                  type="button"
+                  onClick={() => setCustomModel(modelId)}
+                  className={`px-1.5 py-0.5 border text-[9px] font-mono-tabular truncate max-w-full ${
+                    configuredModel === modelId
+                      ? 'border-[var(--ide-accent)] text-[var(--ide-accent)]'
+                      : 'border-[var(--ide-border)] opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  {modelId}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label htmlFor="ai-byok-key" className="text-[10px] opacity-70">
+                API Key (Opcional - BYOK)
+              </label>
+              {userApiKey && (
+                <button
+                  type="button"
+                  onClick={clearUserApiKey}
+                  className="text-[10px] opacity-65 hover:opacity-100 underline"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                id="ai-byok-key"
+                type={revealKey ? 'text' : 'password'}
+                autoComplete="off"
+                spellCheck={false}
+                value={userApiKey}
+                onChange={(e) => setUserApiKey(e.target.value)}
+                placeholder={
+                  selectedPreset === 'kilo'
+                    ? 'Opcional — Kilo Gateway não exige chave'
+                    : 'Deixe vazio para usar o fallback do servidor'
+                }
+                className="flex-1 min-w-0 px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+                style={{
+                  backgroundColor: 'var(--ide-input)',
+                  borderColor: 'var(--ide-border)',
+                  color: 'var(--ide-text)',
+                }}
+              />
+              <button
+                type="button"
+                title={revealKey ? 'Ocultar chave' : 'Mostrar chave'}
+                onClick={() => setRevealKey((v) => !v)}
+                className="p-1 border hover:bg-[var(--ide-hover)]"
+                style={{ borderColor: 'var(--ide-border)' }}
+              >
+                {revealKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <p className="text-[9px] opacity-55 leading-snug">
+              Salva exclusivamente no <span className="font-mono-tabular">localStorage</span> do navegador. Nunca persistida no banco ou logs do servidor.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Active Route Summary */}
+      <div
+        className="flex items-center justify-between gap-2 px-2.5 py-1 border-b text-[10px] opacity-75 shrink-0"
+        style={{ borderColor: 'var(--ide-border)' }}
+      >
+        <span className="truncate font-mono-tabular">{activeRouteLabel}</span>
+        <button
+          type="button"
+          onClick={() => setShowConfig(true)}
+          className="text-[10px] hover:underline shrink-0"
+          style={{ color: 'var(--ide-accent)' }}
+        >
+          Configure
+        </button>
       </div>
 
       {/* Authorized Context Mentions */}
@@ -628,8 +930,19 @@ export const AIAssistantPanel: React.FC = () => {
 
         <div className="flex items-center justify-between gap-2 min-w-0">
           <select
-            value={selectedModelId}
-            onChange={(e) => setSelectedModel(e.target.value)}
+            value={isLegacyLocalConnector ? selectedModelId : `preset:${selectedPreset}`}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val.startsWith('preset:')) {
+                const presetId = val.slice(7) as AIProviderPresetId;
+                setSelectedPreset(presetId);
+                if (selectedModelId === 'ollama-local' || selectedModelId === 'lmstudio-local') {
+                  setSelectedModel('gemini-4-hydrogen');
+                }
+              } else {
+                setSelectedModel(val);
+              }
+            }}
             className="flex-1 min-w-0 px-1.5 py-1 border text-[11px] outline-none truncate"
             style={{
               backgroundColor: 'var(--ide-input)',
@@ -637,16 +950,14 @@ export const AIAssistantPanel: React.FC = () => {
               color: 'var(--ide-text)',
             }}
           >
-            <optgroup label="Cloud Models">
-              {models
-                .filter((m) => m.connectionType === 'cloud')
-                .map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
+            <optgroup label="Hybrid Providers (BYOK / Fallback)">
+              {AI_PROVIDER_PRESETS.map((preset) => (
+                <option key={preset.id} value={`preset:${preset.id}`}>
+                  {preset.label}
+                </option>
+              ))}
             </optgroup>
-            <optgroup label="Local Models">
+            <optgroup label="Local Models (Direct)">
               {models
                 .filter((m) => m.connectionType === 'local')
                 .map((m) => (

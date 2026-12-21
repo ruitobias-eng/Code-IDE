@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Activity, Cloud, Cpu, RefreshCw } from 'lucide-react';
+import { Activity, Cloud, Cpu, Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react';
+import { AI_PROVIDER_PRESETS, type AIProviderPresetId, getPresetById } from '@/lib/ai/presets';
 import { useAIStore } from '@/stores/ai.store';
 
 export const ModelManagerPanel: React.FC = () => {
@@ -14,12 +15,24 @@ export const ModelManagerPanel: React.FC = () => {
     totalSessionInputTokens,
     totalSessionOutputTokens,
     totalSessionCostUsd,
+    selectedPreset,
+    customBaseUrl,
+    userApiKey,
+    selectedModel: configuredModel,
     setSelectedModel,
     setLocalEndpoint,
     setLocalStatus,
+    setSelectedPreset,
+    setCustomBaseUrl,
+    setUserApiKey,
+    setCustomModel,
+    clearUserApiKey,
   } = useAIStore();
 
   const [checking, setChecking] = useState<'ollama' | 'lmstudio' | null>(null);
+  const [revealKey, setRevealKey] = useState(false);
+
+  const activePreset = getPresetById(selectedPreset);
 
   const testLocalEndpoint = async (provider: 'ollama' | 'lmstudio') => {
     setChecking(provider);
@@ -70,6 +83,125 @@ export const ModelManagerPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Hybrid BYOK / Free Presets Configuration */}
+      <div className="p-2.5 border space-y-2" style={{ borderColor: 'var(--ide-border)' }}>
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">
+          <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+          Hybrid Provider (BYOK / Fallback)
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="mm-preset-select" className="block text-[10px] opacity-70">
+            Provedor / Preset
+          </label>
+          <select
+            id="mm-preset-select"
+            value={selectedPreset}
+            onChange={(e) => setSelectedPreset(e.target.value as AIProviderPresetId)}
+            className="w-full px-2 py-1 border text-[11px] outline-none"
+            style={{
+              backgroundColor: 'var(--ide-input)',
+              borderColor: 'var(--ide-border)',
+              color: 'var(--ide-text)',
+            }}
+          >
+            {AI_PROVIDER_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {activePreset.editableBaseUrl && (
+          <div className="space-y-1">
+            <label htmlFor="mm-base-url" className="block text-[10px] opacity-70">
+              Base URL
+            </label>
+            <input
+              id="mm-base-url"
+              type="url"
+              value={customBaseUrl}
+              onChange={(e) => setCustomBaseUrl(e.target.value)}
+              placeholder={activePreset.baseUrl}
+              className="w-full px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+              style={{
+                backgroundColor: 'var(--ide-input)',
+                borderColor: 'var(--ide-border)',
+                color: 'var(--ide-text)',
+              }}
+            />
+          </div>
+        )}
+
+        <div className="space-y-1">
+          <label htmlFor="mm-model-id" className="block text-[10px] opacity-70">
+            Model ID
+          </label>
+          <input
+            id="mm-model-id"
+            list="mm-preset-models-list"
+            value={configuredModel}
+            onChange={(e) => setCustomModel(e.target.value)}
+            placeholder={activePreset.defaultModel}
+            className="w-full px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+            style={{
+              backgroundColor: 'var(--ide-input)',
+              borderColor: 'var(--ide-border)',
+              color: 'var(--ide-text)',
+            }}
+          />
+          <datalist id="mm-preset-models-list">
+            {activePreset.suggestedModels.map((modelId) => (
+              <option key={modelId} value={modelId} />
+            ))}
+          </datalist>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between">
+            <label htmlFor="mm-api-key" className="text-[10px] opacity-70">
+              API Key (Opcional - BYOK)
+            </label>
+            {userApiKey && (
+              <button
+                type="button"
+                onClick={clearUserApiKey}
+                className="text-[10px] opacity-65 hover:opacity-100 underline"
+              >
+                Limpar
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <input
+              id="mm-api-key"
+              type={revealKey ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck={false}
+              value={userApiKey}
+              onChange={(e) => setUserApiKey(e.target.value)}
+              placeholder="localStorage only (opcional)"
+              className="flex-1 min-w-0 px-2 py-1 border text-[11px] font-mono-tabular outline-none"
+              style={{
+                backgroundColor: 'var(--ide-input)',
+                borderColor: 'var(--ide-border)',
+                color: 'var(--ide-text)',
+              }}
+            />
+            <button
+              type="button"
+              title={revealKey ? 'Ocultar chave' : 'Mostrar chave'}
+              onClick={() => setRevealKey((v) => !v)}
+              className="p-1 border hover:bg-[var(--ide-hover)]"
+              style={{ borderColor: 'var(--ide-border)' }}
+            >
+              {revealKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Cloud Models */}
       <div className="space-y-1.5">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-75">
@@ -78,7 +210,7 @@ export const ModelManagerPanel: React.FC = () => {
         </div>
         <div className="space-y-1">
           {cloudModels.map((m) => {
-            const active = m.id === selectedModelId;
+            const active = m.id === selectedModelId && selectedPreset === 'gemini';
             return (
               <button
                 key={m.id}
